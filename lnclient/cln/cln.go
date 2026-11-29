@@ -1861,6 +1861,7 @@ func (c *CLNService) clnInvoiceToTransaction(ctx context.Context, invoice *clngr
 		description = ""
 	}
 
+	// TODO: detect received keysend payments and set IsKeysend
 	transaction := &lnclient.Transaction{
 		Type:            "incoming",
 		Invoice:         bolt11Invoice,

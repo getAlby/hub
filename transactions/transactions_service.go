@@ -884,7 +884,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 			return
 		}
 
-		if dbTransaction.PaymentRequest != "" && lnClientTransaction.Invoice == "" {
+		if dbTransaction.PaymentRequest != "" && lnClientTransaction.IsKeysend {
 			logger.Logger.WithFields(logrus.Fields{
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).Error("Ignoring received keysend for an existing invoice")

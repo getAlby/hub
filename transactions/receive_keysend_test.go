@@ -192,6 +192,7 @@ func TestReceiveKeysend_ExistingInvoice(t *testing.T) {
 			PaymentHash: paymentHash,
 			AmountMsat:  1,
 			SettledAt:   &tests.MockTimeUnix,
+			IsKeysend:   true,
 		},
 	}, map[string]interface{}{})
 

@@ -1609,6 +1609,7 @@ func lndInvoiceToTransaction(invoice *lnrpc.Invoice) *lnclient.Transaction {
 		SettledAt:       settledAt,
 		ExpiresAt:       expiresAt,
 		Metadata:        metadata,
+		IsKeysend:       invoice.IsKeysend,
 	}
 }
 
