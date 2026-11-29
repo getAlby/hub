@@ -2,7 +2,11 @@ package greenlight
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,7 +143,33 @@ func MaterializeDeveloperCert(dataDir, crtPEM, keyPEM string) (string, string, f
 
 // EnsureProvisioned writes seed from mnemonic, registers/recovers via glcli if needed,
 // extracts device PEMs, and returns (deviceCredsDir, nodeURI).
-func EnsureProvisioned(dataDir, network, glcliPath, nobodyCrt, nobodyKey, mnemonic string) (credsDir, nodeURI string, err error) {
+// VerifyGlcliSHA256 fails closed when an expected SHA-256 is supplied. An empty
+// expected hash disables the check for development builds.
+func VerifyGlcliSHA256(bin, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	want, err := hex.DecodeString(strings.TrimSpace(expected))
+	if err != nil || len(want) != sha256.Size {
+		return fmt.Errorf("invalid expected glcli SHA-256: %q", expected)
+	}
+	f, err := os.Open(bin)
+	if err != nil {
+		return fmt.Errorf("open glcli for checksum: %w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("hash glcli: %w", err)
+	}
+	got := h.Sum(nil)
+	if subtle.ConstantTimeCompare(got, want) != 1 {
+		return fmt.Errorf("glcli binary SHA-256 mismatch: got %x, want %x", got, want)
+	}
+	return nil
+}
+
+func EnsureProvisioned(ctx context.Context, dataDir, network, glcliPath, nobodyCrt, nobodyKey, mnemonic, expectedSHA256 string) (credsDir, nodeURI string, err error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return "", "", err
 	}
@@ -162,6 +192,9 @@ func EnsureProvisioned(dataDir, network, glcliPath, nobodyCrt, nobodyKey, mnemon
 	if err != nil {
 		return "", "", err
 	}
+	if err := VerifyGlcliSHA256(bin, expectedSHA256); err != nil {
+		return "", "", err
+	}
 
 	if nobodyCrt == "" {
 		nobodyCrt = os.Getenv("GL_NOBODY_CRT")
@@ -171,7 +204,7 @@ func EnsureProvisioned(dataDir, network, glcliPath, nobodyCrt, nobodyKey, mnemon
 	}
 
 	run := func(args ...string) (string, error) {
-		cmd := exec.Command(bin, args...)
+		cmd := exec.CommandContext(ctx, bin, args...)
 		env := os.Environ()
 		if nobodyCrt != "" {
 			// guard against env-injection: reject paths with newlines

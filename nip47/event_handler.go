@@ -410,6 +410,26 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		}
 	}
 
+	// Backend support is independent of app permissions. A broad scope must not
+	// route a method to a backend stub and surface as an internal error.
+	supportedMethods := lnClient.GetSupportedNIP47Methods()
+	if nip47Request.Method != models.CREATE_CONNECTION_METHOD &&
+		!slices.Contains(supportedMethods, nip47Request.Method) {
+		logger.Logger.WithFields(logrus.Fields{
+			"request_event_id": requestEvent.ID,
+			"app_id":           app.ID,
+			"method":           nip47Request.Method,
+		}).Warn("Method not supported by active backend")
+		publishResponse(&models.Response{
+			ResultType: nip47Request.Method,
+			Error: &models.Error{
+				Code:    constants.ERROR_NOT_IMPLEMENTED,
+				Message: "Method not supported by the active wallet backend",
+			},
+		}, nostr.Tags{})
+		return
+	}
+
 	controller := controllers.NewNip47Controller(lnClient, svc.db, svc.eventPublisher, svc.permissionsService, svc.transactionsService, svc.appsService, svc.albyOAuthSvc)
 
 	switch nip47Request.Method {

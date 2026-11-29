@@ -309,6 +309,15 @@ func (svc *service) StartApp(encryptionKey string) error {
 	})
 }
 
+// cleanupFailedStart removes local signing material if a start attempt fails
+// after the Greenlight signer has been created. It is idempotent because
+// GreenlightSignerService.Stop() shreds even when the signer is not running.
+func cleanupFailedStart(svc *service) {
+	if svc.glSigner != nil {
+		svc.glSigner.Stop()
+	}
+}
+
 func (svc *service) startAppInternal(encryptionKey string) error {
 	defer func() {
 		svc.startupState = ""
@@ -363,9 +372,7 @@ func (svc *service) startAppInternal(encryptionKey string) error {
 		})
 		// GL signer may have been started inside launchGreenlight — stop it
 		// so keys are not left live after a failed unlock/start.
-		if svc.glSigner != nil {
-			svc.glSigner.Stop()
-		}
+		cleanupFailedStart(svc)
 		cancelFn()
 		return err
 	}
@@ -377,6 +384,7 @@ func (svc *service) startAppInternal(encryptionKey string) error {
 	svc.startupState = "Connecting To Relay"
 	err = svc.startNostr(ctx)
 	if err != nil {
+		cleanupFailedStart(svc)
 		cancelFn()
 		return err
 	}
@@ -655,7 +663,8 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			}
 		}
 		dir, uri, err := greenlight.EnsureProvisioned(
-			signerDir, glNet, env.GreenlightGlcliPath, nobodyCrt, nobodyKey, mnemonic,
+			ctx, signerDir, glNet, env.GreenlightGlcliPath, env.GreenlightGlcliSHA256,
+			nobodyCrt, nobodyKey, mnemonic,
 		)
 		if certCleanup != nil {
 			certCleanup()

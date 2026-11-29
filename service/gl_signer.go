@@ -2,11 +2,7 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,30 +200,11 @@ func (s *GreenlightSignerService) resolveBinary() (string, error) {
 	return "", fmt.Errorf("glcli not found")
 }
 
-// verifyBinarySHA256 fails closed if the resolved glcli binary does not match
-// the operator's pinned hash. An empty expected hash disables the check.
+// verifyBinarySHA256 keeps the service-level helper used by the signer tests.
+// The authoritative implementation lives in the greenlight package so it can
+// also gate provisioning before any glcli command executes.
 func verifyBinarySHA256(bin, expected string) error {
-	if expected == "" {
-		return nil
-	}
-	want, err := hex.DecodeString(strings.TrimSpace(expected))
-	if err != nil || len(want) != sha256.Size {
-		return fmt.Errorf("invalid expected glcli SHA-256: %q", expected)
-	}
-	f, err := os.Open(bin)
-	if err != nil {
-		return fmt.Errorf("open glcli for checksum: %w", err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("hash glcli: %w", err)
-	}
-	got := h.Sum(nil)
-	if subtle.ConstantTimeCompare(got, want) != 1 {
-		return fmt.Errorf("glcli binary SHA-256 mismatch: got %x, want %x", got, want)
-	}
-	return nil
+	return greenlight.VerifyGlcliSHA256(bin, expected)
 }
 
 // checkGlcliCompat verifies the glcli binary supports the flags the hub
