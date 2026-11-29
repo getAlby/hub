@@ -39,10 +39,11 @@ func TestEnsureProvisionedRejectsWrongGlcliHashBeforeRunningIt(t *testing.T) {
 	bin := provisionTestGlcli(t, "#!/bin/sh\necho ran > \"$GL_PROVISION_TEST_MARKER\"\nexit 0\n")
 	wrongHash := strings.Repeat("0", 64)
 
-	_, _, err := EnsureProvisioned(
-		context.Background(), t.TempDir(), "bitcoin", bin,
-		"test-cert", "test-key", provisionTestMnemonic, wrongHash,
-	)
+	_, _, err := EnsureProvisioned(context.Background(), ProvisionOptions{
+		DataDir: t.TempDir(), Network: "bitcoin", GlcliPath: bin,
+		NobodyCrt: "test-cert", NobodyKey: "test-key",
+		Mnemonic: provisionTestMnemonic, ExpectedSHA256: wrongHash,
+	})
 	if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 		t.Fatalf("expected SHA-256 mismatch, got %v", err)
 	}
@@ -56,10 +57,11 @@ func TestEnsureProvisionedAcceptsCorrectGlcliHash(t *testing.T) {
 	t.Setenv("GL_PROVISION_TEST_MARKER", marker)
 	bin := provisionTestGlcli(t, "#!/bin/sh\necho ran > \"$GL_PROVISION_TEST_MARKER\"\nexit 0\n")
 
-	_, _, _ = EnsureProvisioned(
-		context.Background(), t.TempDir(), "bitcoin", bin,
-		"test-cert", "test-key", provisionTestMnemonic, glcliHash(t, bin),
-	)
+	_, _, _ = EnsureProvisioned(context.Background(), ProvisionOptions{
+		DataDir: t.TempDir(), Network: "bitcoin", GlcliPath: bin,
+		NobodyCrt: "test-cert", NobodyKey: "test-key",
+		Mnemonic: provisionTestMnemonic, ExpectedSHA256: glcliHash(t, bin),
+	})
 	if _, statErr := os.Stat(marker); statErr != nil {
 		t.Fatal("glcli did not run with the correct hash")
 	}
@@ -73,7 +75,11 @@ func TestEnsureProvisionedStopsHungGlcliOnContextDeadline(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, _, err := EnsureProvisioned(ctx, t.TempDir(), "bitcoin", bin, "test-cert", "test-key", provisionTestMnemonic, "")
+	_, _, err := EnsureProvisioned(ctx, ProvisionOptions{
+		DataDir: t.TempDir(), Network: "bitcoin", GlcliPath: bin,
+		NobodyCrt: "test-cert", NobodyKey: "test-key",
+		Mnemonic: provisionTestMnemonic, ExpectedSHA256: "",
+	})
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}

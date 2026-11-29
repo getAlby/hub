@@ -24,6 +24,16 @@ const (
 	deviceCredsDirName  = "device-creds"
 )
 
+type ProvisionOptions struct {
+	DataDir        string
+	Network        string
+	GlcliPath      string
+	NobodyCrt      string
+	NobodyKey      string
+	Mnemonic       string
+	ExpectedSHA256 string
+}
+
 // reMnemonic matches the rest of a "mnemonic: ..." line (kept for tests;
 // sanitizeGlcliOutput is the full filter used on every glcli output).
 var reMnemonic = regexp.MustCompile(`mnemonic:\s*\S.*`)
@@ -169,7 +179,15 @@ func VerifyGlcliSHA256(bin, expected string) error {
 	return nil
 }
 
-func EnsureProvisioned(ctx context.Context, dataDir, network, glcliPath, nobodyCrt, nobodyKey, mnemonic, expectedSHA256 string) (credsDir, nodeURI string, err error) {
+func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, nodeURI string, err error) {
+	dataDir := opts.DataDir
+	network := opts.Network
+	glcliPath := opts.GlcliPath
+	nobodyCrt := opts.NobodyCrt
+	nobodyKey := opts.NobodyKey
+	mnemonic := opts.Mnemonic
+	expectedSHA256 := opts.ExpectedSHA256
+
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return "", "", err
 	}

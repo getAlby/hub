@@ -662,10 +662,15 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 				return nil, fmt.Errorf("materialize greenlight developer cert: %w", err)
 			}
 		}
-		dir, uri, err := greenlight.EnsureProvisioned(
-			ctx, signerDir, glNet, env.GreenlightGlcliPath, env.GreenlightGlcliSHA256,
-			nobodyCrt, nobodyKey, mnemonic,
-		)
+		dir, uri, err := greenlight.EnsureProvisioned(ctx, greenlight.ProvisionOptions{
+			DataDir:        signerDir,
+			Network:        glNet,
+			GlcliPath:      env.GreenlightGlcliPath,
+			NobodyCrt:      nobodyCrt,
+			NobodyKey:      nobodyKey,
+			Mnemonic:       mnemonic,
+			ExpectedSHA256: env.GreenlightGlcliSHA256,
+		})
 		if certCleanup != nil {
 			certCleanup()
 		}
