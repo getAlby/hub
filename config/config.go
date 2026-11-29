@@ -440,7 +440,15 @@ func (cfg *config) IsUnlockPasswordCheckSet() (bool, error) {
 }
 
 func (cfg *config) SaveUnlockPasswordCheck(encryptionKey string) error {
-	err := cfg.SetUpdate("UnlockPasswordCheck", unlockPasswordCheck, encryptionKey)
+	set, err := cfg.IsUnlockPasswordCheckSet()
+	if err != nil {
+		return fmt.Errorf("check unlock password: %w", err)
+	}
+	if set && !cfg.CheckUnlockPassword(encryptionKey) {
+		return errors.New("unlock password does not match existing wallet")
+	}
+
+	err = cfg.SetUpdate("UnlockPasswordCheck", unlockPasswordCheck, encryptionKey)
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to save unlock password check to config")
 		return err
