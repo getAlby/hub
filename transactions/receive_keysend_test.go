@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/getAlby/hub/constants"
+	"github.com/getAlby/hub/db"
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
 	"github.com/getAlby/hub/tests"
@@ -163,4 +165,44 @@ func TestReceiveKeysend(t *testing.T) {
 	transaction, err := transactionsService.LookupTransaction(ctx, tx.PaymentHash, nil, svc.LNClient, nil)
 	assert.NoError(t, err)
 	assert.Nil(t, transaction.AppId)
+}
+
+func TestReceiveKeysend_ExistingInvoice(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	preimage := tests.MockLNClientHoldTransaction.Preimage
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+
+	_, err = transactionsService.MakeHoldInvoice(ctx, 1000, "Hold payment test", "", 0, paymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+	require.NoError(t, err)
+
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event: "nwc_lnclient_payment_received",
+		Properties: &lnclient.Transaction{
+			Type:        "incoming",
+			Preimage:    preimage,
+			PaymentHash: paymentHash,
+			AmountMsat:  1,
+			SettledAt:   &tests.MockTimeUnix,
+			IsKeysend:   true,
+		},
+	}, map[string]interface{}{})
+
+	var incomingTransactions []db.Transaction
+	err = svc.DB.Find(&incomingTransactions, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		PaymentHash: paymentHash,
+	}).Error
+	require.NoError(t, err)
+	require.Len(t, incomingTransactions, 1)
+	assert.Equal(t, constants.TRANSACTION_STATE_PENDING, incomingTransactions[0].State)
+	assert.Nil(t, incomingTransactions[0].SettledAt)
 }

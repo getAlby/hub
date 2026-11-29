@@ -522,6 +522,20 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 
 	selfPayment := destination == lnClient.GetPubkey()
 
+	if selfPayment {
+		var existingIncomingTransaction db.Transaction
+		result := svc.db.Limit(1).Find(&existingIncomingTransaction, &db.Transaction{
+			Type:        constants.TRANSACTION_TYPE_INCOMING,
+			PaymentHash: paymentHash,
+		})
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if result.RowsAffected > 0 {
+			return nil, errors.New("payment hash is already in use")
+		}
+	}
+
 	err = func() error {
 		balanceValidationLock.Lock()
 		defer balanceValidationLock.Unlock()
@@ -884,6 +898,13 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 			return
 		}
 
+		if dbTransaction.PaymentRequest != "" && lnClientTransaction.IsKeysend {
+			logger.Logger.WithFields(logrus.Fields{
+				"payment_hash": lnClientTransaction.PaymentHash,
+			}).Error("Ignoring received keysend for an existing invoice")
+			return
+		}
+
 		if _, err := svc.markTransactionSettled(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"payment_hash": lnClientTransaction.PaymentHash,
@@ -1024,7 +1045,7 @@ func (svc *transactionsService) markHoldInvoiceAccepted(paymentRequest string, p
 	err := svc.db.Transaction(func(tx *gorm.DB) error {
 		// NOTE: filter by payment hash so the payment hash index is used,
 		// but also match the payment request as wrapped invoices share the same hash
-		result := tx.Where("payment_hash = ? AND payment_request = ? AND type = ? AND state = ?", paymentHash, paymentRequest, constants.TRANSACTION_TYPE_INCOMING, constants.TRANSACTION_STATE_PENDING).First(&dbTransaction)
+		result := tx.Where("payment_hash = ? AND payment_request = ? AND type = ? AND state = ? AND hold = ?", paymentHash, paymentRequest, constants.TRANSACTION_TYPE_INCOMING, constants.TRANSACTION_STATE_PENDING, true).First(&dbTransaction)
 		if result.Error != nil {
 			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 				logger.Logger.WithFields(logrus.Fields{
