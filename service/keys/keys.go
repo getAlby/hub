@@ -5,6 +5,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
+	"strings"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
@@ -73,6 +74,7 @@ func (keys *keys) Init(cfg config.Config, encryptionKey string) error {
 		logger.Logger.WithError(err).Error("Failed to decrypt mnemonic")
 		return err
 	}
+	mnemonic = strings.TrimSpace(mnemonic)
 
 	if mnemonic == "" {
 		// for backends that don't use a mnemonic, create one anyway for deriving keys
@@ -91,6 +93,9 @@ func (keys *keys) Init(cfg config.Config, encryptionKey string) error {
 			logger.Logger.WithError(err).Error("Failed to save mnemonic")
 			return err
 		}
+	}
+	if !bip39.IsMnemonicValid(mnemonic) {
+		return errors.New("invalid stored recovery phrase")
 	}
 
 	masterKey, err := bip32.NewMasterKey(bip39.NewSeed(mnemonic, ""))

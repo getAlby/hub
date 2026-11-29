@@ -80,6 +80,17 @@ func TestMnemonicToSeed32_MatchesGlcli(t *testing.T) {
 	}
 }
 
+func TestMnemonicToSeed32_NormalizesWhitespace(t *testing.T) {
+	mnemonic := "  abandon  abandon\tabandon abandon abandon abandon\n  abandon abandon abandon abandon abandon about  "
+	seed, err := MnemonicToSeed32(mnemonic)
+	if err != nil {
+		t.Fatalf("MnemonicToSeed32 failed after whitespace normalization: %v", err)
+	}
+	if len(seed) != 32 {
+		t.Fatalf("expected 32-byte seed, got %d", len(seed))
+	}
+}
+
 func TestShredSeedFile_OverwritesAndRemoves(t *testing.T) {
 	dir := t.TempDir()
 	seed := make([]byte, 32)
