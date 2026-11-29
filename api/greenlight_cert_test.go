@@ -5,22 +5,26 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
+	crand "crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/getAlby/hub/config"
+	"github.com/getAlby/hub/logger"
+	test_db "github.com/getAlby/hub/tests/db"
 )
 
 func greenlightCertZip(t *testing.T, extraFile bool) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	der, err := x509.CreateCertificate(crand.Reader, &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "test"},
 		NotBefore:    time.Now().Add(-time.Hour),
@@ -70,5 +74,29 @@ func TestParseGreenlightDeveloperCertZip(t *testing.T) {
 	}
 	if _, _, err := parseGreenlightDeveloperCertZip(greenlightCertZip(t, true)); err == nil {
 		t.Fatal("extra file must be rejected")
+	}
+}
+
+func TestStartGreenlightCertUploadRejectedAfterSetup(t *testing.T) {
+	logger.Init("4")
+	gormDB, err := test_db.NewDB(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { test_db.CloseDB(gormDB) })
+	cfg, err := config.NewConfig(&config.AppConfig{
+		Workdir: t.TempDir(), DatabaseUri: test_db.GetTestDatabaseURI(),
+	}, gormDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &api{cfg: cfg}
+	if err := api.cfg.SetUpdate("NodeLastStartTime", "1", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	err = api.StartGreenlightCertUpload("password", bytes.NewReader(greenlightCertZip(t, false)))
+	if err == nil {
+		t.Fatal("certificate upload must be rejected after setup")
 	}
 }

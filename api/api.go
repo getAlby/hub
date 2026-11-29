@@ -62,6 +62,7 @@ type api struct {
 	nodeMigrationFileCreated atomic.Bool
 
 	greenlightCertStatusMu sync.Mutex
+	greenlightCertUploadMu sync.Mutex
 	greenlightCertStatus   GreenlightCertStatus
 }
 
@@ -1764,6 +1765,19 @@ func (api *api) Setup(ctx context.Context, setupRequest *SetupRequest) error {
 	})
 }
 
+// requireGreenlightCertForSetup enforces server side what the onboarding UI
+// enforces client side. Without this check /api/setup could be called directly
+// and leave a Greenlight hub that cannot provision on startup.
+func requireGreenlightCertForSetup(backendType, crt, key string) error {
+	if backendType != config.GreenlightBackendType {
+		return nil
+	}
+	if strings.TrimSpace(crt) == "" || strings.TrimSpace(key) == "" {
+		return errors.New("greenlight setup requires a developer certificate")
+	}
+	return nil
+}
+
 func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) error {
 	info, err := api.GetInfo(ctx)
 	if err != nil {
@@ -1777,6 +1791,20 @@ func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) e
 
 	if setupRequest.UnlockPassword == "" {
 		return errors.New("no unlock password provided")
+	}
+
+	if setupRequest.LNBackendType == config.GreenlightBackendType {
+		crt, _ := api.cfg.Get("GreenlightNobodyCrt", setupRequest.UnlockPassword)
+		key, _ := api.cfg.Get("GreenlightNobodyKey", setupRequest.UnlockPassword)
+		if strings.TrimSpace(crt) == "" {
+			crt = os.Getenv("GL_NOBODY_CRT")
+		}
+		if strings.TrimSpace(key) == "" {
+			key = os.Getenv("GL_NOBODY_KEY")
+		}
+		if err := requireGreenlightCertForSetup(setupRequest.LNBackendType, crt, key); err != nil {
+			return err
+		}
 	}
 
 	// Bark and Cashu both store wallet state on local disk, so they cannot
@@ -1812,7 +1840,8 @@ func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) e
 		}
 	}
 	if setupRequest.Mnemonic != "" {
-		err = api.cfg.SetUpdate("Mnemonic", setupRequest.Mnemonic, setupRequest.UnlockPassword)
+		mnemonic := utils.CanonicalMnemonic(setupRequest.Mnemonic)
+		err = api.cfg.SetUpdate("Mnemonic", mnemonic, setupRequest.UnlockPassword)
 		if err != nil {
 			logger.Logger.WithError(err).Error("Failed to save encrypted mnemonic")
 			return err
@@ -1820,7 +1849,7 @@ func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) e
 		// Product path: materialize hsm_secret into the hub data dir at setup
 		// so unlock can start the supervised signer without guessing a path.
 		if setupRequest.LNBackendType == config.GreenlightBackendType {
-			seed, seedErr := greenlight.MnemonicToSeed32(setupRequest.Mnemonic)
+			seed, seedErr := greenlight.MnemonicToSeed32(mnemonic)
 			if seedErr != nil {
 				return seedErr
 			}

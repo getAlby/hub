@@ -5,7 +5,6 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
-	"strings"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
@@ -14,6 +13,7 @@ import (
 	"github.com/getAlby/go-nostr"
 	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/logger"
+	"github.com/getAlby/hub/utils"
 	"github.com/tyler-smith/go-bip32"
 	"github.com/tyler-smith/go-bip39"
 )
@@ -74,7 +74,7 @@ func (keys *keys) Init(cfg config.Config, encryptionKey string) error {
 		logger.Logger.WithError(err).Error("Failed to decrypt mnemonic")
 		return err
 	}
-	mnemonic = strings.TrimSpace(mnemonic)
+	mnemonic = utils.CanonicalMnemonic(mnemonic)
 
 	if mnemonic == "" {
 		// for backends that don't use a mnemonic, create one anyway for deriving keys

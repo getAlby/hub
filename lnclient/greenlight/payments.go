@@ -425,6 +425,11 @@ func (g *GreenlightService) startupReconcile(ctx context.Context) {
 		outcome, p := aggregatePays(pays)
 		switch outcome {
 		case outcomeComplete:
+			if !preimageMatches(p.PaymentHash, p.Preimage) {
+				logger.Logger.WithField("payment_hash", tp.PaymentHash).Error("startup reconcile: node reported complete with a preimage that does not match the hash; leaving pending")
+				g.trackPayment(tp)
+				break
+			}
 			g.publishPaymentSent(tp, p)
 		case outcomeFailed:
 			if time.Since(time.Unix(int64(pays[len(pays)-1].CreatedAt), 0)) < 24*time.Hour {

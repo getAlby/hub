@@ -636,6 +636,9 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 	}
 
 	if product {
+		if err := requireProductGlcliPin(product, env.GreenlightGlcliSHA256); err != nil {
+			return nil, err
+		}
 		svc.startupState = "Provisioning Greenlight"
 		nobodyCrt, _ := svc.cfg.Get("GreenlightNobodyCrt", encryptionKey)
 		nobodyKey, _ := svc.cfg.Get("GreenlightNobodyKey", encryptionKey)
@@ -694,8 +697,7 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			_ = greenlight.ShredSeedFile(signerDir)
 			return nil, fmt.Errorf("start greenlight signer: %w", err)
 		}
-		time.Sleep(2 * time.Second)
-		if !svc.glSigner.IsRunning() {
+		if !waitForSignerRunning(svc.glSigner, 15*time.Second) {
 			errMsg := svc.glSigner.LastError()
 			if errMsg == "" {
 				errMsg = "signer process not running"
@@ -719,7 +721,13 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			if err := svc.glSigner.Start(ctx, signerDir, glNet, env.GreenlightGlcliPath, env.GreenlightGlcliSHA256, svc.eventPublisher); err != nil {
 				return nil, fmt.Errorf("start greenlight signer: %w", err)
 			}
-			time.Sleep(2 * time.Second)
+			if !waitForSignerRunning(svc.glSigner, 15*time.Second) {
+				errMsg := svc.glSigner.LastError()
+				if errMsg == "" {
+					errMsg = "signer process not running"
+				}
+				return nil, fmt.Errorf("start greenlight signer: %s", errMsg)
+			}
 		} else {
 			logger.Logger.Info("No hsm_secret in greenlight workdir; assuming external signer (e.g. gl-testing)")
 		}
@@ -728,7 +736,7 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 	// DEV ONLY (regtest + explicit local scheduler): gl-testserver nodes
 	// listen on random localhost ports, so ask the scheduler each start.
 	if glNet == "regtest" && os.Getenv("GL_SCHEDULER_GRPC_URI") != "" {
-		uri, err := greenlight.ScheduleNodeURIForRegtest(signerDir, glNet, env.GreenlightGlcliPath)
+		uri, err := greenlight.ScheduleNodeURIForRegtest(signerDir, glNet, env.GreenlightGlcliPath, env.GreenlightGlcliSHA256)
 		if err != nil {
 			return nil, fmt.Errorf("regtest schedule: %w", err)
 		}
@@ -769,6 +777,15 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 		}
 	}
 	return greenlight.NewGreenlightService(ctx, svc.eventPublisher, workdir, cfg)
+}
+
+// requireProductGlcliPin refuses to run the product Greenlight flow with an
+// unverified glcli binary. Harness builds may opt out explicitly.
+func requireProductGlcliPin(product bool, pin string) error {
+	if product && strings.TrimSpace(pin) == "" {
+		return fmt.Errorf("greenlight: GREENLIGHT_GLCLI_SHA256 is required for product mode")
+	}
+	return nil
 }
 
 // greenlightNetwork maps the hub network label to the value glcli -n

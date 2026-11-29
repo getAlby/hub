@@ -6,9 +6,9 @@ package main
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/getAlby/hub/lnclient/greenlight"
+	"github.com/getAlby/hub/utils"
 )
 
 func main() {
@@ -21,12 +21,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	s, err := greenlight.MnemonicToSeed32(strings.TrimSpace(string(m)))
+	s, err := greenlight.MnemonicToSeed32(utils.CanonicalMnemonic(string(m)))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid mnemonic")
 		os.Exit(1)
 	}
 	if err := os.WriteFile(os.Args[2], s, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.Chmod(os.Args[2], 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

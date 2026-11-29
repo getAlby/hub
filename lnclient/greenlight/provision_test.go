@@ -1,6 +1,7 @@
 package greenlight
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,13 +82,18 @@ func TestMnemonicToSeed32_MatchesGlcli(t *testing.T) {
 }
 
 func TestMnemonicToSeed32_NormalizesWhitespace(t *testing.T) {
-	mnemonic := "  abandon  abandon\tabandon abandon abandon abandon\n  abandon abandon abandon abandon abandon about  "
+	canonical := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	mnemonic := "  abandon  abandon	abandon abandon abandon abandon\n  abandon abandon abandon abandon abandon about  "
+	want, err := MnemonicToSeed32(canonical)
+	if err != nil {
+		t.Fatalf("canonical mnemonic failed: %v", err)
+	}
 	seed, err := MnemonicToSeed32(mnemonic)
 	if err != nil {
 		t.Fatalf("MnemonicToSeed32 failed after whitespace normalization: %v", err)
 	}
-	if len(seed) != 32 {
-		t.Fatalf("expected 32-byte seed, got %d", len(seed))
+	if !bytes.Equal(seed, want) {
+		t.Fatal("whitespace-heavy mnemonic must derive the same seed as the canonical phrase")
 	}
 }
 

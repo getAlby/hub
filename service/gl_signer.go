@@ -44,6 +44,9 @@ func NewGreenlightSignerService() *GreenlightSignerService {
 }
 
 func (s *GreenlightSignerService) Start(ctx context.Context, dataDir, network, glcliPath, expectedSHA256 string, eventPublisher events.EventPublisher) error {
+	if network == "" {
+		return fmt.Errorf("network required (set GREENLIGHT_NETWORK)")
+	}
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
@@ -52,10 +55,6 @@ func (s *GreenlightSignerService) Start(ctx context.Context, dataDir, network, g
 	s.running = true
 	s.dataDir = dataDir
 	s.network = network
-	if s.network == "" {
-		s.mu.Unlock()
-		return fmt.Errorf("network required (set GREENLIGHT_NETWORK)")
-	}
 	s.glcli = glcliPath
 	s.expectedSHA256 = expectedSHA256
 	s.pidPath = filepath.Join(dataDir, "signer.pid")
@@ -118,6 +117,27 @@ func (s *GreenlightSignerService) setErr(msg string) {
 	s.mu.Lock()
 	s.lastErr = msg
 	s.mu.Unlock()
+}
+
+// waitForSignerRunning polls for the supervised process instead of assuming a
+// fixed startup delay. An explicit spawn error fails immediately; a node that
+// never becomes ready fails only after the caller's deadline.
+func waitForSignerRunning(s *GreenlightSignerService, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if s.IsRunning() {
+			return true
+		}
+		if s.LastError() != "" {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		<-ticker.C
+	}
 }
 
 func (s *GreenlightSignerService) supervise(ctx context.Context) {

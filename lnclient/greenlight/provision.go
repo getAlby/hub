@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/getAlby/hub/logger"
+	"github.com/getAlby/hub/utils"
 	"github.com/tyler-smith/go-bip39"
 )
 
@@ -23,6 +24,11 @@ const (
 	credentialsFileName = "credentials.gfs"
 	deviceCredsDirName  = "device-creds"
 )
+
+// provisionTimeout bounds production glcli calls when the caller did not
+// supply a shorter deadline. A hung hosted provisioning RPC must not leave
+// Hub startup waiting forever.
+var provisionTimeout = 2 * time.Minute
 
 type ProvisionOptions struct {
 	DataDir        string
@@ -40,7 +46,7 @@ var reMnemonic = regexp.MustCompile(`mnemonic:\s*\S.*`)
 
 // MnemonicToSeed32 matches gl-cli: mnemonic.to_seed("")[0..32], 12 words only.
 func MnemonicToSeed32(mnemonic string) ([]byte, error) {
-	mnemonic = strings.TrimSpace(mnemonic)
+	mnemonic = utils.CanonicalMnemonic(mnemonic)
 	if !bip39.IsMnemonicValid(mnemonic) {
 		return nil, fmt.Errorf("invalid bip39 mnemonic")
 	}
@@ -180,6 +186,12 @@ func VerifyGlcliSHA256(bin, expected string) error {
 }
 
 func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, nodeURI string, err error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, provisionTimeout)
+		defer cancel()
+	}
+
 	dataDir := opts.DataDir
 	network := opts.Network
 	glcliPath := opts.GlcliPath
@@ -312,13 +324,16 @@ var reGrpcURI = regexp.MustCompile(`grpc_uri:\s*"([^"]+)"`)
 // runs. DEV ONLY: used solely for network "regtest" against a local
 // gl-testserver whose nodes get random localhost ports per schedule. On
 // real networks the node URI is derived from the device certificate.
-func ScheduleNodeURIForRegtest(dataDir, network, glcliPath string) (string, error) {
+func ScheduleNodeURIForRegtest(dataDir, network, glcliPath, expectedSHA256 string) (string, error) {
 	if network != "regtest" {
 		return "", fmt.Errorf("scheduler node-uri override is regtest-only")
 	}
-	bin := glcliPath
-	if bin == "" {
-		bin = "glcli"
+	bin, err := resolveGlcli(glcliPath)
+	if err != nil {
+		return "", err
+	}
+	if err := VerifyGlcliSHA256(bin, expectedSHA256); err != nil {
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

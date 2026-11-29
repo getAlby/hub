@@ -26,7 +26,24 @@ import (
 // maxBackupSize bounds the untrusted upload accepted by /api/restore. Real
 // backups are a few MB after ResetRouter; 256 MiB is a generous ceiling that
 // still prevents unbounded memory use on a hostile request.
-const maxBackupSize = 256 << 20
+const (
+	maxBackupSize        = 256 << 20
+	maxRestoredFileSize  = 512 << 20
+	maxRestoredTotalSize = 1 << 30
+)
+
+func checkRestoreZipEntrySize(f *zip.File, extracted uint64) error {
+	if f.UncompressedSize64 > maxRestoredFileSize {
+		return fmt.Errorf("restored file %q is too large", f.Name)
+	}
+	if extracted > maxRestoredTotalSize {
+		return errors.New("restored archive is too large")
+	}
+	if f.UncompressedSize64 > maxRestoredTotalSize-extracted {
+		return errors.New("restored archive is too large")
+	}
+	return nil
+}
 
 func readBackupBytes(r io.Reader) ([]byte, error) {
 	return readBytesLimit(r, maxBackupSize)
@@ -381,7 +398,12 @@ func (api *api) RestoreBackup(unlockPassword string, r io.Reader) error {
 	}
 	defer os.RemoveAll(stagingDir)
 
+	var extractedBytes uint64
+
 	extractZipEntry := func(zipFile *zip.File) error {
+		if err := checkRestoreZipEntrySize(zipFile, extractedBytes); err != nil {
+			return err
+		}
 		// Entry names come from the archive and must not be trusted. Reject any
 		// name that is absolute or points outside the restore directory via
 		// ".." segments before joining it to a path.
@@ -414,8 +436,16 @@ func (api *api) RestoreBackup(unlockPassword string, r io.Reader) error {
 		}
 		defer outF.Close()
 
-		if _, err = io.Copy(outF, inF); err != nil {
+		written, err := io.Copy(outF, io.LimitReader(inF, maxRestoredFileSize+1))
+		if err != nil {
 			return fmt.Errorf("failed to write zip entry to destination file: %w", err)
+		}
+		if written > maxRestoredFileSize {
+			return fmt.Errorf("restored file %q is too large", zipFile.Name)
+		}
+		extractedBytes += uint64(written)
+		if err := checkRestoreZipEntrySize(&zip.File{FileHeader: zip.FileHeader{Name: zipFile.Name, UncompressedSize64: uint64(written)}}, extractedBytes-uint64(written)); err != nil {
+			return err
 		}
 
 		return nil

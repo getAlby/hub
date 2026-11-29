@@ -18,12 +18,12 @@ func validIncomingPreimage(tx *lnclient.Transaction) bool {
 	if tx == nil {
 		return false
 	}
-	if tx.PaymentHash == "" || tx.Preimage == "" {
-		return true
-	}
 	hash, err := hex.DecodeString(tx.PaymentHash)
 	if err != nil || len(hash) != sha256.Size {
 		return false
+	}
+	if tx.Preimage == "" {
+		return true
 	}
 	preimage, err := hex.DecodeString(tx.Preimage)
 	if err != nil || len(preimage) != sha256.Size {

@@ -104,3 +104,31 @@ func TestSignerSupervisorRespawn(t *testing.T) {
 		t.Fatal("still alive after stop")
 	}
 }
+
+func TestSignerStartInvalidNetworkDoesNotLeaveRunning(t *testing.T) {
+	s := NewGreenlightSignerService()
+	if err := s.Start(context.Background(), t.TempDir(), "", "", "", nil); err == nil {
+		t.Fatal("empty network must be rejected")
+	}
+	if s.running {
+		t.Fatal("failed start must not leave the signer marked running")
+	}
+}
+
+func TestWaitForSignerRunningFailsFastOnSpawnError(t *testing.T) {
+	s := NewGreenlightSignerService()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.Start(ctx, t.TempDir(), "testnet", fakeGlcli(t, true), strings.Repeat("0", 64), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if waitForSignerRunning(s, 5*time.Second) {
+		t.Fatal("signer with a bad glcli hash must not be reported as running")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("wait did not fail fast on spawn error: %s", time.Since(start))
+	}
+	s.Stop()
+}

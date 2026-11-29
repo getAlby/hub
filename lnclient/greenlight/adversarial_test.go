@@ -107,7 +107,7 @@ func TestAdversarialGlcliArgsNoInjection(t *testing.T) {
 	// glcli is always exec'd with argv (no shell); hostile data dirs or
 	// network names must be rejected or passed as a single argument.
 	for _, net := range []string{"regtest; rm -rf /", "$(id)", "../../etc"} {
-		if _, err := ScheduleNodeURIForRegtest(t.TempDir(), net, "/bin/echo"); err == nil {
+		if _, err := ScheduleNodeURIForRegtest(t.TempDir(), net, "/bin/echo", ""); err == nil {
 			t.Fatalf("non-regtest network %q accepted by dev override", net)
 		}
 	}

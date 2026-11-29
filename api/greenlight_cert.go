@@ -58,9 +58,27 @@ func (api *api) GetGreenlightCertStatus() GreenlightCertStatus {
 // validates it in the background, and stores both PEMs encrypted with the
 // unlock password. Progress is exposed through GetGreenlightCertStatus.
 func (api *api) StartGreenlightCertUpload(unlockPassword string, r io.Reader) error {
+	api.greenlightCertUploadMu.Lock()
+	defer api.greenlightCertUploadMu.Unlock()
+
 	if unlockPassword == "" {
 		return errors.New("unlock password is required")
 	}
+	setupCompleted, err := api.cfg.SetupCompleted()
+	if err != nil {
+		return fmt.Errorf("check setup state: %w", err)
+	}
+	if setupCompleted {
+		return errors.New("certificate upload is only available before setup")
+	}
+	passwordSet, err := api.cfg.IsUnlockPasswordCheckSet()
+	if err != nil {
+		return fmt.Errorf("check unlock password state: %w", err)
+	}
+	if passwordSet && !api.cfg.CheckUnlockPassword(unlockPassword) {
+		return errors.New("unlock password does not match existing wallet")
+	}
+
 	current := api.GetGreenlightCertStatus()
 	if current.Stage == "uploading" || current.Stage == "validating" || current.Stage == "storing" {
 		return errors.New("certificate upload already in progress")

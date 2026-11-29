@@ -34,3 +34,9 @@ func TestValidIncomingPreimage(t *testing.T) {
 		t.Fatal("missing preimage must not be treated as a lie")
 	}
 }
+
+func TestValidIncomingPreimageRejectsEmptyHash(t *testing.T) {
+	if validIncomingPreimage(&lnclient.Transaction{}) {
+		t.Fatal("an event with no payment hash must not be credited")
+	}
+}

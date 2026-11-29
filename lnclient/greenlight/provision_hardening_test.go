@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,5 +89,32 @@ func TestEnsureProvisionedStopsHungGlcliOnContextDeadline(t *testing.T) {
 	}
 	if _, statErr := os.Stat(marker); statErr != nil {
 		t.Fatal("glcli did not start before the deadline")
+	}
+}
+
+func TestEnsureProvisionedHasDefaultDeadline(t *testing.T) {
+	old := provisionTimeout
+	provisionTimeout = 150 * time.Millisecond
+	defer func() { provisionTimeout = old }()
+
+	bin := provisionTestGlcli(t, "#!/bin/sh\nexec sleep 30\n")
+	start := time.Now()
+	_, _, err := EnsureProvisioned(context.Background(), ProvisionOptions{
+		DataDir: t.TempDir(), Network: "bitcoin", GlcliPath: bin,
+		NobodyCrt: "test-cert", NobodyKey: "test-key",
+		Mnemonic: provisionTestMnemonic, ExpectedSHA256: "",
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected default deadline error, got %v", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("provisioning did not respect the default deadline: %s", time.Since(start))
+	}
+}
+
+func TestScheduleNodeURIForRegtestVerifiesGlcliHash(t *testing.T) {
+	bin := provisionTestGlcli(t, "#!/bin/sh\nexit 0\n")
+	if _, err := ScheduleNodeURIForRegtest(t.TempDir(), "regtest", bin, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("regtest scheduler helper must reject a mismatched glcli hash")
 	}
 }

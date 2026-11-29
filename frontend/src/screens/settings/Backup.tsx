@@ -112,8 +112,9 @@ export default function Backup() {
                 <p className="text-sm text-muted-foreground">
                   {info?.backendType === "GREENLIGHT" ? (
                     <>
-                      Your 12-word phrase restores access to your Greenlight
-                      node. Keep it safe.
+                      Your 12-word phrase and Greenlight developer certificate
+                      restore access to your node. Use the Hub backup file to
+                      restore apps and settings. Keep all of them safe.
                     </>
                   ) : (
                     <>

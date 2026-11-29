@@ -2,6 +2,7 @@ package greenlight
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -352,5 +353,31 @@ func TestResolvePaymentByHashDoesNotFreeWithoutEvidence(t *testing.T) {
 	}
 	if res["action"] != "tracked" {
 		t.Fatalf("want tracked, got %v", res)
+	}
+}
+
+func TestStartupReconcileRejectsCompleteWithoutMatchingPreimage(t *testing.T) {
+	preimage := bytes.Repeat([]byte{0x11}, 32)
+	hash := sha256.Sum256(preimage)
+	bogus := bytes.Repeat([]byte{0x22}, 32)
+	now := uint64(time.Now().Unix())
+	node := newMockNode()
+	node.pays = []*clngrpc.ListpaysPays{{
+		Status:         clngrpc.ListpaysPays_COMPLETE,
+		PaymentHash:    hash[:],
+		Preimage:       bogus,
+		CreatedAt:      now,
+		AmountMsat:     &clngrpc.Amount{Msat: 1000},
+		AmountSentMsat: &clngrpc.Amount{Msat: 1010},
+	}}
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	pub := &capturePublisher{}
+	svc.eventPublisher = pub
+
+	svc.startupReconcile(context.Background())
+
+	if ev := pub.waitForEvent("nwc_lnclient_payment_sent", 100*time.Millisecond); ev != nil {
+		t.Fatal("startup reconciliation must not settle a payment with a mismatching preimage")
 	}
 }
