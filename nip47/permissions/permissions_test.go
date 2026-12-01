@@ -116,6 +116,36 @@ func TestRequestMethodsToScopes_GetInfo(t *testing.T) {
 	assert.Equal(t, []string{constants.GET_INFO_SCOPE}, scopes)
 }
 
+func TestRequestMethodToScope_MakeInvoice(t *testing.T) {
+	scope, err := RequestMethodToScope(models.MAKE_INVOICE_METHOD)
+	assert.NoError(t, err)
+	assert.Equal(t, constants.MAKE_INVOICE_SCOPE, scope)
+}
+
+func TestRequestMethodToScope_HoldInvoiceMethods(t *testing.T) {
+	for _, method := range []string{models.MAKE_HOLD_INVOICE_METHOD, models.SETTLE_HOLD_INVOICE_METHOD, models.CANCEL_HOLD_INVOICE_METHOD} {
+		scope, err := RequestMethodToScope(method)
+		assert.NoError(t, err)
+		assert.Equal(t, constants.HOLD_INVOICES_SCOPE, scope)
+	}
+}
+
+func TestRequestMethodsToScopes_MakeInvoiceDoesNotGrantHoldInvoices(t *testing.T) {
+	scopes, err := RequestMethodsToScopes([]string{models.MAKE_INVOICE_METHOD})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{constants.MAKE_INVOICE_SCOPE}, scopes)
+}
+
+func TestScopeToRequestMethods_MakeInvoice(t *testing.T) {
+	methods := scopeToRequestMethods(constants.MAKE_INVOICE_SCOPE)
+	assert.Equal(t, []string{models.MAKE_INVOICE_METHOD}, methods)
+}
+
+func TestScopeToRequestMethods_HoldInvoices(t *testing.T) {
+	methods := scopeToRequestMethods(constants.HOLD_INVOICES_SCOPE)
+	assert.Equal(t, []string{models.MAKE_HOLD_INVOICE_METHOD, models.SETTLE_HOLD_INVOICE_METHOD, models.CANCEL_HOLD_INVOICE_METHOD}, methods)
+}
+
 func TestRequestMethodToScope_CreateConnection(t *testing.T) {
 	scope, err := RequestMethodToScope(models.CREATE_CONNECTION_METHOD)
 	assert.NoError(t, err)

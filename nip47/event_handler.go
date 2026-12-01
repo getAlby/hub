@@ -431,7 +431,7 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		// as it makes sure we can respond even after a downtime or network issue.
 		// but we should check the creation date of a request and ignore too old requests
 		// for payments and invoice creation.
-		if (scope == constants.PAY_INVOICE_SCOPE || scope == constants.MAKE_INVOICE_SCOPE) && time.Since(event.CreatedAt.Time()).Hours() > 6 {
+		if (scope == constants.PAY_INVOICE_SCOPE || scope == constants.MAKE_INVOICE_SCOPE || scope == constants.HOLD_INVOICES_SCOPE) && time.Since(event.CreatedAt.Time()).Hours() > 6 {
 			logger.Logger.WithFields(logrus.Fields{
 				"request_event_id": requestEvent.ID,
 				"app_id":           app.ID,

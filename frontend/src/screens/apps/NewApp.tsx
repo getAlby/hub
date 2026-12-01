@@ -31,6 +31,8 @@ import {
   CreateAppResponse,
   Nip47NotificationType,
   Nip47RequestMethod,
+  DEFAULT_SCOPES,
+  ISOLATED_SCOPES,
   READ_ONLY_SCOPES,
   Scope,
   WalletCapabilities,
@@ -154,6 +156,14 @@ const NewAppInternal = ({ capabilities }: NewAppInternalProps) => {
       );
     }
 
+    if (!reqMethodsParam) {
+      const presetScopes =
+        isolatedParam === "true" ? ISOLATED_SCOPES : DEFAULT_SCOPES;
+      return capabilities.scopes.filter((scope) =>
+        presetScopes.includes(scope)
+      );
+    }
+
     const scopes: Scope[] = [];
     if (
       requestMethodsSet.has("pay_invoice") ||
@@ -170,13 +180,15 @@ const NewAppInternal = ({ capabilities }: NewAppInternalProps) => {
     if (requestMethodsSet.has("get_balance")) {
       scopes.push("get_balance");
     }
+    if (requestMethodsSet.has("make_invoice")) {
+      scopes.push("make_invoice");
+    }
     if (
-      requestMethodsSet.has("make_invoice") ||
       requestMethodsSet.has("make_hold_invoice") ||
       requestMethodsSet.has("settle_hold_invoice") ||
       requestMethodsSet.has("cancel_hold_invoice")
     ) {
-      scopes.push("make_invoice");
+      scopes.push("hold_invoices");
     }
     if (requestMethodsSet.has("lookup_invoice")) {
       scopes.push("lookup_invoice");
