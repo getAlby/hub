@@ -83,6 +83,24 @@ export const validBudgetRenewals: BudgetRenewalType[] = [
   "never",
 ];
 
+// deliberately excludes superuser and hold_invoices, which must be granted explicitly
+export const DEFAULT_SCOPES: Scope[] = [
+  "pay_invoice",
+  "get_balance",
+  "get_info",
+  "make_invoice",
+  "lookup_invoice",
+  "list_transactions",
+  "sign_message",
+  "notifications",
+];
+
+// isolated connections do not necessarily belong to the owner,
+// therefore do not have sign_message by default
+export const ISOLATED_SCOPES: Scope[] = DEFAULT_SCOPES.filter(
+  (scope) => scope !== "sign_message"
+);
+
 // Scopes granted to a read-only connection: receive payments and view
 // balance/history, but never send/spend.
 export const READ_ONLY_SCOPES: Scope[] = [

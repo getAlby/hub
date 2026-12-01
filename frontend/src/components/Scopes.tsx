@@ -20,32 +20,34 @@ import {
 } from "src/components/ui/sheet";
 import { cn } from "src/lib/utils";
 import {
+  DEFAULT_SCOPES,
+  ISOLATED_SCOPES,
   READ_ONLY_SCOPES,
   Scope,
   WalletCapabilities,
   scopeDescriptions,
 } from "src/types";
 
-const scopeGroups = ["full_access", "read_only", "isolated", "custom"] as const;
+const scopeGroups = ["default", "read_only", "isolated", "custom"] as const;
 type ScopeGroup = (typeof scopeGroups)[number];
 type ScopeGroupIconMap = { [key in ScopeGroup]: LucideIcon };
 
 const scopeGroupIconMap: ScopeGroupIconMap = {
-  full_access: ArrowDownUpIcon,
+  default: ArrowDownUpIcon,
   read_only: MoveDownIcon,
   isolated: BrickWallIcon,
   custom: SquarePenIcon,
 };
 
 const scopeGroupTitle: Record<ScopeGroup, string> = {
-  full_access: "Full Access",
+  default: "Default Access",
   read_only: "Read Only",
   isolated: "Isolated App",
   custom: "Custom",
 };
 
 const scopeGroupDescriptions: Record<ScopeGroup, string> = {
-  full_access: "Send and receive payments",
+  default: "Send and receive payments",
   read_only: "Receive payments and view history",
   isolated: "Separate wallet with isolated balance",
   custom: "Define specific permissions",
@@ -65,9 +67,10 @@ const Scopes: React.FC<ScopesProps> = ({
   onScopesChanged,
 }) => {
   const [isSheetOpen, setSheetOpen] = React.useState(false);
-  const fullAccessScopes: Scope[] = React.useMemo(() => {
-    // hold invoices are for specific use cases and must be enabled explicitly
-    return capabilities.scopes.filter((scope) => scope !== "hold_invoices");
+  const defaultScopes: Scope[] = React.useMemo(() => {
+    return capabilities.scopes.filter((scope) =>
+      DEFAULT_SCOPES.includes(scope)
+    );
   }, [capabilities.scopes]);
 
   const readOnlyScopes: Scope[] = React.useMemo(() => {
@@ -77,18 +80,8 @@ const Scopes: React.FC<ScopesProps> = ({
   }, [capabilities.scopes]);
 
   const isolatedScopes: Scope[] = React.useMemo(() => {
-    const isolatedScopes: Scope[] = [
-      "pay_invoice",
-      "get_balance",
-      "get_info",
-      "make_invoice",
-      "lookup_invoice",
-      "list_transactions",
-      "notifications",
-    ];
-
     return capabilities.scopes.filter((scope) =>
-      isolatedScopes.includes(scope)
+      ISOLATED_SCOPES.includes(scope)
     );
   }, [capabilities.scopes]);
 
@@ -101,10 +94,10 @@ const Scopes: React.FC<ScopesProps> = ({
       return "isolated";
     }
     if (
-      scopes.length === fullAccessScopes.length &&
-      scopes.every((scope) => fullAccessScopes.includes(scope))
+      scopes.length === defaultScopes.length &&
+      scopes.every((scope) => defaultScopes.includes(scope))
     ) {
-      return "full_access";
+      return "default";
     }
     if (
       scopes.length === readOnlyScopes.length &&
@@ -119,8 +112,8 @@ const Scopes: React.FC<ScopesProps> = ({
   const handleScopeGroupChange = (scopeGroup: ScopeGroup) => {
     setScopeGroup(scopeGroup);
     switch (scopeGroup) {
-      case "full_access":
-        onScopesChanged(fullAccessScopes, false);
+      case "default":
+        onScopesChanged(defaultScopes, false);
         break;
       case "read_only":
         onScopesChanged(readOnlyScopes, false);
@@ -128,10 +121,13 @@ const Scopes: React.FC<ScopesProps> = ({
       case "isolated":
         onScopesChanged(isolatedScopes, true);
         break;
-      default: {
-        onScopesChanged([], false);
+      case "custom":
+        // start from the current permissions, limited to the default scopes
+        onScopesChanged(
+          scopes.filter((scope) => defaultScopes.includes(scope)),
+          isolated
+        );
         break;
-      }
     }
   };
 
