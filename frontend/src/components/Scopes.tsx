@@ -109,6 +109,14 @@ const Scopes: React.FC<ScopesProps> = ({
     return "custom";
   });
 
+  // superuser cannot be added to a connection, only kept or removed
+  const [hadSuperuser] = React.useState(() => scopes.includes("superuser"));
+  const customScopes: Scope[] = React.useMemo(() => {
+    return hadSuperuser
+      ? [...capabilities.scopes, "superuser"]
+      : capabilities.scopes;
+  }, [capabilities.scopes, hadSuperuser]);
+
   const handleScopeGroupChange = (scopeGroup: ScopeGroup) => {
     setScopeGroup(scopeGroup);
     switch (scopeGroup) {
@@ -219,7 +227,7 @@ const Scopes: React.FC<ScopesProps> = ({
           </div>
           <p className="font-medium text-sm mt-4">Authorize the app to:</p>
           <ul className="flex flex-col w-full mt-2">
-            {capabilities.scopes.map((scope, index) => {
+            {customScopes.map((scope, index) => {
               return (
                 <li
                   key={index}
