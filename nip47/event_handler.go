@@ -369,7 +369,7 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		// as it makes sure we can respond even after a downtime or network issue.
 		// but we should check the creation date of a request and ignore too old requests
 		// for payments and invoice creation.
-		if (scope == constants.PAY_INVOICE_SCOPE || scope == constants.MAKE_INVOICE_SCOPE) && time.Since(event.CreatedAt.Time()).Hours() > 6 {
+		if (scope == constants.PAY_INVOICE_SCOPE || scope == constants.MAKE_INVOICE_SCOPE || scope == constants.HOLD_INVOICES_SCOPE) && time.Since(event.CreatedAt.Time()).Hours() > 6 {
 			logger.Logger.WithFields(logrus.Fields{
 				"request_event_id": requestEvent.ID,
 				"app_id":           app.ID,
@@ -380,14 +380,6 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		}
 
 		hasPermission, code, message := svc.permissionsService.HasPermission(&app, scope)
-		// make_invoice (but not the hold invoice methods) is also granted by the restricted make_invoice_only scope
-		if !hasPermission && nip47Request.Method == models.MAKE_INVOICE_METHOD {
-			onlyHasPermission, onlyCode, onlyMessage := svc.permissionsService.HasPermission(&app, constants.MAKE_INVOICE_ONLY_SCOPE)
-			// keep the original error unless the app has the restricted scope
-			if onlyHasPermission || onlyCode != constants.ERROR_RESTRICTED {
-				hasPermission, code, message = onlyHasPermission, onlyCode, onlyMessage
-			}
-		}
 		if !hasPermission {
 			logger.Logger.WithFields(logrus.Fields{
 				"request_event_id": requestEvent.ID,

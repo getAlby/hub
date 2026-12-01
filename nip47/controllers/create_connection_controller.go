@@ -111,7 +111,7 @@ func (controller *nip47Controller) HandleCreateConnectionEvent(ctx context.Conte
 		return
 	}
 
-	scopes, err := permissions.RequestMethodsToScopesExact(params.RequestMethods)
+	scopes, err := permissions.RequestMethodsToScopes(params.RequestMethods)
 
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{

@@ -593,6 +593,10 @@ func (svc *albyOAuthService) LinkAccount(ctx context.Context, lnClient lnclient.
 		logger.Logger.WithError(err).Error("Failed to get scopes from LNClient request methods")
 		return err
 	}
+	// the Alby account does not use hold invoices
+	scopes = slices.DeleteFunc(scopes, func(scope string) bool {
+		return scope == constants.HOLD_INVOICES_SCOPE
+	})
 	notificationTypes := lnClient.GetSupportedNIP47NotificationTypes()
 	if len(notificationTypes) > 0 {
 		scopes = append(scopes, constants.NOTIFICATIONS_SCOPE)
