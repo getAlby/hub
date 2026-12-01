@@ -8,6 +8,7 @@ import {
   CopyIcon,
   ExternalLinkIcon,
 } from "lucide-react";
+import React from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import AppHeader from "src/components/AppHeader";
 import ExternalLink from "src/components/ExternalLink";
@@ -41,6 +42,8 @@ import { useSyncWallet } from "src/hooks/useSyncWallet";
 import { copyToClipboard } from "src/lib/clipboard";
 import { SwapIn } from "src/types";
 
+const LIGHTNING_PAYMENT_DELAYED_MS = 5 * 60 * 1000;
+
 export default function SwapInStatus() {
   const { data: info } = useInfo();
   useSyncWallet(); // ensure funds show up on node page after swap completes
@@ -48,12 +51,33 @@ export default function SwapInStatus() {
   const { data: swap } = useSwap<SwapIn>(swapId, true);
   const { data: balances } = useBalances(true);
   const { data: channels } = useChannels(true);
-  const { data: lockupTxStatus } = useMempoolApi<{ confirmed: boolean }>(
+  const { data: lockupTxStatus } = useMempoolApi<{
+    confirmed: boolean;
+    block_time?: number;
+  }>(
     swap?.state === "PENDING" && swap.lockupTxId
       ? `/tx/${swap.lockupTxId}/status`
       : undefined,
     60_000
   );
+  const lockupConfirmedAt = lockupTxStatus?.confirmed
+    ? lockupTxStatus.block_time
+    : undefined;
+  const [isLightningPaymentDelayed, setLightningPaymentDelayed] =
+    React.useState(false);
+  React.useEffect(() => {
+    if (!lockupConfirmedAt) {
+      return;
+    }
+    const timeout = setTimeout(
+      () => setLightningPaymentDelayed(true),
+      Math.max(
+        lockupConfirmedAt * 1000 + LIGHTNING_PAYMENT_DELAYED_MS - Date.now(),
+        0
+      )
+    );
+    return () => clearTimeout(timeout);
+  }, [lockupConfirmedAt]);
 
   const [searchParams] = useSearchParams();
 
@@ -255,21 +279,25 @@ export default function SwapInStatus() {
                   <>
                     <div className="flex items-center text-muted-foreground text-sm">
                       <Loading className="w-5 h-5 mr-2" />
-                      <TooltipProvider>
-                        <Tooltip>
-                          <TooltipTrigger>
-                            <div className="flex items-center gap-2">
-                              <p>Waiting for lightning payment...</p>
-                              <CircleHelpIcon className="h-4 w-4 text-muted-foreground" />
-                            </div>
-                          </TooltipTrigger>
-                          <TooltipContent className="max-w-xs">
-                            If this takes a while, contact the swap provider
-                            with your swap ID. If the swap expires, your deposit
-                            is refunded.
-                          </TooltipContent>
-                        </Tooltip>
-                      </TooltipProvider>
+                      {isLightningPaymentDelayed ? (
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger>
+                              <div className="flex items-center gap-2">
+                                <p>Waiting for lightning payment...</p>
+                                <CircleHelpIcon className="h-4 w-4 text-muted-foreground" />
+                              </div>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-xs">
+                              This is taking longer than normal. Contact the
+                              swap provider with your swap ID. If the swap
+                              expires, your deposit is refunded.
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      ) : (
+                        <p>Waiting for lightning payment...</p>
+                      )}
                     </div>
                     <Divider color="border-green-600 dark:border-emerald-500" />
                     <div className="flex items-center text-muted-foreground text-sm">
