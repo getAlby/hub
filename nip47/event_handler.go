@@ -48,9 +48,18 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		return
 	}
 
-	if expirationTag := event.Tags.Find("expiration"); expirationTag != nil && len(expirationTag) > 1 {
+	expirationTag := event.Tags.Find("expiration")
+	if len(expirationTag) > 1 {
 		expiresAt, err := strconv.ParseInt(expirationTag[1], 10, 64)
-		if err == nil && time.Now().Unix() > expiresAt {
+		if err != nil {
+			logger.Logger.WithError(err).WithFields(logrus.Fields{
+				"requestEventNostrId": event.ID,
+				"eventKind":           event.Kind,
+				"expiration":          expirationTag[1],
+			}).Error("Failed to parse expiration tag of request event")
+			return
+		}
+		if time.Now().Unix() > expiresAt {
 			logger.Logger.WithFields(logrus.Fields{
 				"requestEventNostrId": event.ID,
 				"eventKind":           event.Kind,

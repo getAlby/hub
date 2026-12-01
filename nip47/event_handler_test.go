@@ -902,7 +902,17 @@ func TestHandleResponse_UnexpiredRequest(t *testing.T) {
 }
 
 func TestHandleResponse_MalformedExpirationTag(t *testing.T) {
-	for _, expirationTag := range [][]string{{"expiration"}, {"expiration", "not-a-timestamp"}} {
+	testCases := []struct {
+		expirationTag           []string
+		expectedPublishedEvents int
+	}{
+		// a tag without a value is not an expiration tag, the request is handled as normal
+		{expirationTag: []string{"expiration"}, expectedPublishedEvents: 1},
+		// an expiration that cannot be parsed is ignored
+		{expirationTag: []string{"expiration", "not-a-timestamp"}, expectedPublishedEvents: 0},
+	}
+	for _, testCase := range testCases {
+		expirationTag := testCase.expirationTag
 		svc, err := tests.CreateTestService(t)
 		require.NoError(t, err)
 
@@ -936,7 +946,7 @@ func TestHandleResponse_MalformedExpirationTag(t *testing.T) {
 		pool := tests.NewMockSimplePool()
 		nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
 
-		assert.Len(t, pool.PublishedEvents, 1)
+		assert.Len(t, pool.PublishedEvents, testCase.expectedPublishedEvents)
 		svc.Remove()
 	}
 }
