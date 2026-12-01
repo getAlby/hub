@@ -41,6 +41,7 @@ import { useSwap } from "src/hooks/useSwaps";
 import { useSyncWallet } from "src/hooks/useSyncWallet";
 import { copyToClipboard } from "src/lib/clipboard";
 import { SwapIn } from "src/types";
+import { getSwapProviderWebsiteUrl } from "src/utils/getSwapProviderName";
 
 const LIGHTNING_PAYMENT_DELAYED_MS = 5 * 60 * 1000;
 
@@ -250,6 +251,25 @@ export default function SwapInStatus() {
                   </AlertDescription>
                 </Alert>
               )}
+            {isWaitingForLightningPayment &&
+              !hasLowReceivingCapacity &&
+              offlineChannelsCount === 0 &&
+              isLightningPaymentDelayed && (
+                <Alert variant="warning">
+                  <AlertTriangleIcon className="h-4 w-4" />
+                  <AlertTitle>Lightning payment is taking longer</AlertTitle>
+                  <AlertDescription className="inline">
+                    <ExternalLink
+                      to={getSwapProviderWebsiteUrl(swap.apiUrl)}
+                      className="underline"
+                    >
+                      Contact the swap provider
+                    </ExternalLink>{" "}
+                    with your swap ID. If the swap expires, your deposit is
+                    refunded.
+                  </AlertDescription>
+                </Alert>
+              )}
             {/* We only show status screen once bitcoin is locked up */}
             {swap.lockupTxId ? (
               <div className="flex flex-col justify-start gap-2 w-full mt-2">
@@ -279,25 +299,7 @@ export default function SwapInStatus() {
                   <>
                     <div className="flex items-center text-muted-foreground text-sm">
                       <Loading className="w-5 h-5 mr-2" />
-                      {isLightningPaymentDelayed ? (
-                        <TooltipProvider>
-                          <Tooltip>
-                            <TooltipTrigger>
-                              <div className="flex items-center gap-2">
-                                <p>Waiting for lightning payment...</p>
-                                <CircleHelpIcon className="h-4 w-4 text-muted-foreground" />
-                              </div>
-                            </TooltipTrigger>
-                            <TooltipContent className="max-w-xs">
-                              This is taking longer than normal. Contact the
-                              swap provider with your swap ID. If the swap
-                              expires, your deposit is refunded.
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
-                      ) : (
-                        <p>Waiting for lightning payment...</p>
-                      )}
+                      <p>Waiting for lightning payment...</p>
                     </div>
                     <Divider color="border-green-600 dark:border-emerald-500" />
                     <div className="flex items-center text-muted-foreground text-sm">
