@@ -858,9 +858,9 @@ func TestHandleResponse_ExpiredRequest(t *testing.T) {
 
 	assert.Empty(t, pool.PublishedEvents)
 
-	var count int64
-	require.NoError(t, svc.DB.Model(&db.RequestEvent{}).Where("nostr_id = ?", reqEvent.ID).Count(&count).Error)
-	assert.Zero(t, count)
+	requestEvent := db.RequestEvent{}
+	require.NoError(t, svc.DB.First(&requestEvent, "nostr_id = ?", reqEvent.ID).Error)
+	assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_ERROR, requestEvent.State)
 }
 
 func TestHandleResponse_UnexpiredRequest(t *testing.T) {
@@ -903,13 +903,13 @@ func TestHandleResponse_UnexpiredRequest(t *testing.T) {
 
 func TestHandleResponse_MalformedExpirationTag(t *testing.T) {
 	testCases := []struct {
-		expirationTag           []string
-		expectedPublishedEvents int
+		expirationTag     []string
+		expectedErrorCode string
 	}{
 		// a tag without a value is not an expiration tag, the request is handled as normal
-		{expirationTag: []string{"expiration"}, expectedPublishedEvents: 1},
-		// an expiration that cannot be parsed is ignored
-		{expirationTag: []string{"expiration", "not-a-timestamp"}, expectedPublishedEvents: 0},
+		{expirationTag: []string{"expiration"}},
+		// an expiration that cannot be parsed is replied to with a bad request error
+		{expirationTag: []string{"expiration", "not-a-timestamp"}, expectedErrorCode: constants.ERROR_BAD_REQUEST},
 	}
 	for _, testCase := range testCases {
 		expirationTag := testCase.expirationTag
@@ -946,7 +946,26 @@ func TestHandleResponse_MalformedExpirationTag(t *testing.T) {
 		pool := tests.NewMockSimplePool()
 		nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
 
-		assert.Len(t, pool.PublishedEvents, testCase.expectedPublishedEvents)
+		require.Len(t, pool.PublishedEvents, 1)
+
+		decrypted, err := cipher.Decrypt(pool.PublishedEvents[0].Content)
+		require.NoError(t, err)
+
+		unmarshalledResponse := models.Response{}
+		require.NoError(t, json.Unmarshal([]byte(decrypted), &unmarshalledResponse))
+
+		requestEvent := db.RequestEvent{}
+		require.NoError(t, svc.DB.First(&requestEvent, "nostr_id = ?", reqEvent.ID).Error)
+
+		if testCase.expectedErrorCode == "" {
+			assert.Nil(t, unmarshalledResponse.Error)
+			assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_EXECUTED, requestEvent.State)
+		} else {
+			require.NotNil(t, unmarshalledResponse.Error)
+			assert.Equal(t, testCase.expectedErrorCode, unmarshalledResponse.Error.Code)
+			assert.Nil(t, unmarshalledResponse.Result)
+			assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_ERROR, requestEvent.State)
+		}
 		svc.Remove()
 	}
 }

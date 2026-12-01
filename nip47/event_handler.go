@@ -48,27 +48,6 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		return
 	}
 
-	expirationTag := event.Tags.Find("expiration")
-	if len(expirationTag) > 1 {
-		expiresAt, err := strconv.ParseInt(expirationTag[1], 10, 64)
-		if err != nil {
-			logger.Logger.WithError(err).WithFields(logrus.Fields{
-				"requestEventNostrId": event.ID,
-				"eventKind":           event.Kind,
-				"expiration":          expirationTag[1],
-			}).Error("Failed to parse expiration tag of request event")
-			return
-		}
-		if time.Now().Unix() > expiresAt {
-			logger.Logger.WithFields(logrus.Fields{
-				"requestEventNostrId": event.ID,
-				"eventKind":           event.Kind,
-				"expiration":          expiresAt,
-			}).Warn("Ignoring expired request event")
-			return
-		}
-	}
-
 	if lnClient == nil {
 		logger.Logger.WithFields(logrus.Fields{
 			"requestEventNostrId": event.ID,
@@ -224,6 +203,67 @@ func (svc *nip47Service) HandleEvent(ctx context.Context, pool nostrmodels.Simpl
 		}
 
 		return
+	}
+
+	expirationTag := event.Tags.Find("expiration")
+	if len(expirationTag) > 1 {
+		expiresAt, err := strconv.ParseInt(expirationTag[1], 10, 64)
+		if err != nil {
+			logger.Logger.WithFields(logrus.Fields{
+				"requestEventNostrId": event.ID,
+				"eventKind":           event.Kind,
+				"appId":               app.ID,
+				"expiration":          expirationTag[1],
+			}).WithError(err).Error("Failed to parse expiration tag of request event")
+
+			err = svc.db.
+				Model(&requestEvent).
+				Update("state", db.REQUEST_EVENT_STATE_HANDLER_ERROR).
+				Error
+			if err != nil {
+				logger.Logger.WithFields(logrus.Fields{
+					"appPubkey": event.PubKey,
+				}).WithError(err).Error("Failed to save state to nostr event")
+			}
+
+			resp, err := svc.CreateResponse(event, &models.Response{
+				Error: &models.Error{
+					Code:    constants.ERROR_BAD_REQUEST,
+					Message: "invalid expiration tag: not a unix timestamp",
+				},
+			}, nostr.Tags{}, nip47Cipher, appWalletPrivKey)
+			if err != nil {
+				logger.Logger.WithFields(logrus.Fields{
+					"requestEventNostrId": event.ID,
+					"eventKind":           event.Kind,
+				}).WithError(err).Error("Failed to create response")
+				return
+			}
+			svc.publishResponseEvent(ctx, pool, &requestEvent, resp, &app)
+
+			return
+		}
+
+		if time.Now().Unix() > expiresAt {
+			logger.Logger.WithFields(logrus.Fields{
+				"requestEventNostrId": event.ID,
+				"eventKind":           event.Kind,
+				"appId":               app.ID,
+				"expiration":          expiresAt,
+			}).Warn("Ignoring expired request event")
+
+			err = svc.db.
+				Model(&requestEvent).
+				Update("state", db.REQUEST_EVENT_STATE_HANDLER_ERROR).
+				Error
+			if err != nil {
+				logger.Logger.WithFields(logrus.Fields{
+					"appPubkey": event.PubKey,
+				}).WithError(err).Error("Failed to save state to nostr event")
+			}
+
+			return
+		}
 	}
 
 	payload, err := nip47Cipher.Decrypt(event.Content)
