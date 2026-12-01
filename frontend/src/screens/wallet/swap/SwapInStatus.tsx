@@ -230,31 +230,18 @@ export default function SwapInStatus() {
                     Increase your receiving capacity
                   </Link>{" "}
                   before the swap expires.
+                  {offlineChannelsCount > 0 && (
+                    <>
+                      {" "}
+                      Note: you have {offlineChannelsCount} offline{" "}
+                      {offlineChannelsCount === 1 ? "channel" : "channels"}.
+                    </>
+                  )}
                 </AlertDescription>
               </Alert>
             )}
             {isWaitingForLightningPayment &&
               !hasLowReceivingCapacity &&
-              offlineChannelsCount > 0 && (
-                <Alert variant="warning">
-                  <AlertTriangleIcon className="h-4 w-4" />
-                  <AlertTitle>
-                    {offlineChannelsCount === channels?.length
-                      ? "Your channels are offline"
-                      : "Some of your channels are offline"}
-                  </AlertTitle>
-                  <AlertDescription className="inline">
-                    The lightning payment may not arrive until{" "}
-                    <Link className="underline" to="/channels">
-                      your channels
-                    </Link>{" "}
-                    are back online.
-                  </AlertDescription>
-                </Alert>
-              )}
-            {isWaitingForLightningPayment &&
-              !hasLowReceivingCapacity &&
-              offlineChannelsCount === 0 &&
               isLightningPaymentDelayed && (
                 <Alert variant="warning">
                   <AlertTriangleIcon className="h-4 w-4" />
