@@ -171,7 +171,9 @@ const Scopes: React.FC<ScopesProps> = ({
                     scopeGroup == sg ? "border-primary" : "border-muted"
                   )}
                   onClick={() => {
-                    handleScopeGroupChange(sg);
+                    if (sg !== scopeGroup) {
+                      handleScopeGroupChange(sg);
+                    }
                     setSheetOpen(false);
                   }}
                 >
