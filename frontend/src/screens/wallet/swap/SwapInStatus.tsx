@@ -41,9 +41,10 @@ import { useSwap } from "src/hooks/useSwaps";
 import { useSyncWallet } from "src/hooks/useSyncWallet";
 import { copyToClipboard } from "src/lib/clipboard";
 import { SwapIn } from "src/types";
-import { getSwapProviderWebsiteUrl } from "src/utils/getSwapProviderName";
 
 const LIGHTNING_PAYMENT_DELAYED_MS = 5 * 60 * 1000;
+const SWAPS_GUIDE_URL =
+  "https://guides.getalby.com/user-guide/alby-hub/wallet/swaps";
 
 export default function SwapInStatus() {
   const { data: info } = useInfo();
@@ -259,14 +260,12 @@ export default function SwapInStatus() {
                   <AlertTriangleIcon className="h-4 w-4" />
                   <AlertTitle>Lightning payment is taking longer</AlertTitle>
                   <AlertDescription className="inline">
-                    <ExternalLink
-                      to={getSwapProviderWebsiteUrl(swap.apiUrl)}
-                      className="underline"
-                    >
-                      Contact the swap provider
+                    Check the{" "}
+                    <ExternalLink to={SWAPS_GUIDE_URL} className="underline">
+                      swaps guide
                     </ExternalLink>{" "}
-                    with your swap ID. If the swap expires, your deposit is
-                    refunded.
+                    to contact the swap provider with your swap ID. If the swap
+                    expires, your deposit is refunded.
                   </AlertDescription>
                 </Alert>
               )}
