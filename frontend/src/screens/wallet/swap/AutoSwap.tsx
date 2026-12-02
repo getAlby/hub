@@ -176,7 +176,16 @@ function AutoSwapOutForm({
   }
 
   if (!swapInfo) {
-    return <SwapUnavailableAlert />;
+    return (
+      <div className="grid gap-4">
+        <SwapUnavailableAlert />
+        {activeSwapConfig && (
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -341,6 +350,7 @@ function AutoSwapOutForm({
               variant="outline"
               className="w-full mt-2"
               onClick={onClose}
+              disabled={loading}
             >
               Cancel
             </Button>
