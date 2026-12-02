@@ -41,6 +41,14 @@ const (
 	// considered never-started and is marked failed
 	noRecordFailAfter = 10 * time.Minute
 	reconcileInterval = 20 * time.Second
+	// failedFinalAfter is how long after the newest node-side attempt an
+	// all-failed payment is trusted as final. xpay/keysend keep launching
+	// new attempts for up to payRetryForSeconds after they start, and
+	// between attempts ListPays reports the group as "failed" even though
+	// the node is still trying. Releasing the budget in that gap lets the
+	// payment succeed after the hub marked it failed (double pay / budget
+	// overspend). The margin covers node/hub clock skew.
+	failedFinalAfter = time.Duration(payRetryForSeconds)*time.Second + 2*time.Minute
 	// maximum sane amount: 21M BTC in msat
 	maxAmountMsat = uint64(21_000_000) * 100_000_000 * 1000
 )
@@ -182,6 +190,35 @@ func aggregatePays(pays []*clngrpc.ListpaysPays) (payOutcome, *clngrpc.ListpaysP
 	return outcomeFailed, pays[len(pays)-1]
 }
 
+// newestAttemptAt is the latest created/completed time across all of a
+// payment's node records (unix seconds, node clock).
+func newestAttemptAt(pays []*clngrpc.ListpaysPays) time.Time {
+	var newest uint64
+	for _, p := range pays {
+		if p == nil {
+			continue
+		}
+		if p.CreatedAt > newest {
+			newest = p.CreatedAt
+		}
+		if p.CompletedAt != nil && *p.CompletedAt > newest {
+			newest = *p.CompletedAt
+		}
+	}
+	if newest > math.MaxInt64 {
+		newest = math.MaxInt64
+	}
+	return time.Unix(int64(newest), 0) // #nosec G115 -- bounded above
+}
+
+// failedIsFinal reports whether an all-failed payment can no longer be
+// retried by the node: its newest attempt is older than the retry window
+// plus a clock-skew margin. Before that, "failed" may be a gap between
+// xpay attempts and the payment must stay pending.
+func failedIsFinal(pays []*clngrpc.ListpaysPays, now time.Time) bool {
+	return now.Sub(newestAttemptAt(pays)) > failedFinalAfter
+}
+
 func feeOf(sent, amt *clngrpc.Amount) uint64 {
 	if sent == nil || amt == nil || sent.Msat < amt.Msat {
 		return 0
@@ -320,6 +357,10 @@ func (g *GreenlightService) reconcileOnce(ctx context.Context, tp *trackedPaymen
 		g.publishPaymentSent(tp, p)
 		return true
 	case outcomeFailed:
+		if !failedIsFinal(pays, now) {
+			// the node may still be retrying: keep the budget held
+			return false
+		}
 		g.publishPaymentFailed(tp, "payment failed (reconciled from node)")
 		return true
 	case outcomeNone:
@@ -432,7 +473,12 @@ func (g *GreenlightService) startupReconcile(ctx context.Context) {
 			}
 			g.publishPaymentSent(tp, p)
 		case outcomeFailed:
-			if time.Since(time.Unix(int64(pays[len(pays)-1].CreatedAt), 0)) < 24*time.Hour {
+			if !failedIsFinal(pays, time.Now()) {
+				// inside the node's retry window: not final yet
+				g.trackPayment(tp)
+				break
+			}
+			if time.Since(newestAttemptAt(pays)) < 24*time.Hour {
 				g.publishPaymentFailed(tp, "payment failed (startup reconciliation)")
 			}
 		case outcomePending:
@@ -495,6 +541,10 @@ func (g *GreenlightService) TrackOrphanPendingHashes(ctx context.Context, hashes
 				g.trackPayment(tp)
 			}
 		case outcomeFailed:
+			if !failedIsFinal(pays, now) {
+				g.trackPayment(tp)
+				continue
+			}
 			g.publishPaymentFailed(tp, "payment failed (orphan reconciliation)")
 		default:
 			// pending or none: keep tracking; budget stays held
@@ -529,6 +579,12 @@ func (g *GreenlightService) ResolvePaymentByHash(ctx context.Context, hash strin
 		out["action"] = "settled"
 		out["preimage"] = hex.EncodeToString(p.Preimage)
 	case outcomeFailed:
+		if !failedIsFinal(pays, time.Now()) {
+			g.trackPayment(tp)
+			out["action"] = "tracked"
+			out["reason"] = "node attempts failed but the node may still retry; budget remains held until the retry window ends"
+			return out, nil
+		}
 		g.publishPaymentFailed(tp, "payment failed (manual resolve)")
 		out["action"] = "failed"
 	default:
