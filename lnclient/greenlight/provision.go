@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -122,8 +124,15 @@ func ShredSeedFile(dataDir string) error {
 		_ = os.Remove(seedPath)
 		return fmt.Errorf("overwrite hsm_secret: %w", err)
 	}
-	_ = f.Sync()
-	_ = f.Close()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(seedPath)
+		return fmt.Errorf("sync hsm_secret: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(seedPath)
+		return fmt.Errorf("close hsm_secret: %w", err)
+	}
 	if err := os.Remove(seedPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove hsm_secret: %w", err)
 	}
@@ -185,6 +194,58 @@ func VerifyGlcliSHA256(bin, expected string) error {
 	return nil
 }
 
+func buildGlcliEnv(base []string, network, nobodyCrt, nobodyKey string) []string {
+	env := sanitizeGlcliEnv(base, network, false)
+	if nobodyCrt != "" {
+		env["GL_NOBODY_CRT"] = nobodyCrt
+	}
+	if nobodyKey != "" {
+		env["GL_NOBODY_KEY"] = nobodyKey
+	}
+	return sortedGlcliEnv(env)
+}
+
+// BuildSignerGlcliEnv is the environment for the long-running signer. Outside
+// regtest it must not inherit scheduler, CA, nobody or testing overrides: the
+// signer uses glcli's built-in scheduler and TLS defaults, and a stale regtest
+// value could redirect it. Regtest needs the local test server's environment.
+func BuildSignerGlcliEnv(base []string, network string) []string {
+	return sortedGlcliEnv(sanitizeGlcliEnv(base, network, true))
+}
+
+func sanitizeGlcliEnv(base []string, network string, stripNobody bool) map[string]string {
+	env := map[string]string{}
+	for _, item := range base {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		if network != "regtest" {
+			if k == "GL_SCHEDULER_GRPC_URI" || k == "GL_CA_CRT" || strings.HasPrefix(k, "GL_TESTING_") {
+				continue
+			}
+			if stripNobody && (k == "GL_NOBODY_CRT" || k == "GL_NOBODY_KEY") {
+				continue
+			}
+		}
+		env[k] = v
+	}
+	return env
+}
+
+func sortedGlcliEnv(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
+	return out
+}
+
 func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, nodeURI string, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -233,20 +294,13 @@ func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, no
 		nobodyKey = os.Getenv("GL_NOBODY_KEY")
 	}
 
+	if strings.ContainsAny(nobodyCrt, "\n\r") || strings.ContainsAny(nobodyKey, "\n\r") {
+		return "", "", errors.New("GL_NOBODY_CRT/KEY must not contain newlines")
+	}
+
 	run := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, bin, args...)
-		env := os.Environ()
-		if nobodyCrt != "" {
-			// guard against env-injection: reject paths with newlines
-			if strings.ContainsAny(nobodyCrt, "\n\r") || strings.ContainsAny(nobodyKey, "\n\r") {
-				return "", fmt.Errorf("GL_NOBODY_CRT/KEY must not contain newlines")
-			}
-			env = append(env, "GL_NOBODY_CRT="+nobodyCrt)
-		}
-		if nobodyKey != "" {
-			env = append(env, "GL_NOBODY_KEY="+nobodyKey)
-		}
-		cmd.Env = env
+		cmd.Env = buildGlcliEnv(os.Environ(), network, nobodyCrt, nobodyKey)
 		out, err := cmd.CombinedOutput()
 		// strip seed/mnemonic from output before it is logged, returned
 		// or embedded in an error — callers only ever see sanitized text

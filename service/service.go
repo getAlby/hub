@@ -50,6 +50,8 @@ type service struct {
 	relayStatuses        []RelayStatus
 	startupState         string
 	glSigner             *GreenlightSignerService
+	glSignerDir          string
+	glCleanupDir         string
 }
 
 func NewService(ctx context.Context) (*service, error) {
@@ -243,7 +245,9 @@ func (svc *service) Shutdown() {
 	// then stop the app before tearing down the event publisher and DB
 	svc.startMutex.Lock()
 	defer svc.startMutex.Unlock()
-	svc.stopAppInternal()
+	if err := svc.stopAppInternal(); err != nil {
+		logger.Logger.WithError(err).Error("Failed to stop app cleanly during shutdown")
+	}
 	svc.eventPublisher.PublishSync(&events.Event{
 		Event: "nwc_stopped",
 	})

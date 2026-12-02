@@ -275,9 +275,12 @@ func (api *api) CreateBackup(unlockPassword string, w io.Writer) error {
 	}
 
 	zw := zip.NewWriter(cw)
+	closed := false
 	defer func() {
-		_ = zw.Close()
-		_ = cw.Close() // flush GCM tag (no-op for stream ciphers)
+		if !closed {
+			_ = zw.Close()
+			_ = cw.Close()
+		}
 	}()
 
 	addFileToZip := func(fsPath, zipPath string) error {
@@ -322,10 +325,16 @@ func (api *api) CreateBackup(unlockPassword string, w io.Writer) error {
 
 	// Finalize the archive before reporting success; the deferred close
 	// only covers early returns.
-	err = zw.Close()
-	if err != nil {
-		logger.Logger.WithError(err).Error("Failed to finalize migration archive")
-		return fmt.Errorf("failed to finalize migration archive: %w", err)
+	zipCloseErr := zw.Close()
+	cipherCloseErr := cw.Close() // flush GCM tag (no-op for stream ciphers)
+	closed = true
+	if zipCloseErr != nil {
+		logger.Logger.WithError(zipCloseErr).Error("Failed to finalize migration archive")
+		return fmt.Errorf("failed to finalize migration archive: %w", zipCloseErr)
+	}
+	if cipherCloseErr != nil {
+		logger.Logger.WithError(cipherCloseErr).Error("Failed to finalize encrypted archive")
+		return fmt.Errorf("failed to finalize encrypted archive: %w", cipherCloseErr)
 	}
 
 	logger.Logger.Info("Successfully created backup to migrate Alby Hub to another device")

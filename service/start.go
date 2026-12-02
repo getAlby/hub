@@ -309,13 +309,30 @@ func (svc *service) StartApp(encryptionKey string) error {
 	})
 }
 
-// cleanupFailedStart removes local signing material if a start attempt fails
-// after the Greenlight signer has been created. It is idempotent because
-// GreenlightSignerService.Stop() shreds even when the signer is not running.
-func cleanupFailedStart(svc *service) {
-	if svc.glSigner != nil {
-		svc.glSigner.Stop()
+// cleanupFailedStart removes local signing material if a start attempt fails.
+// It is idempotent and reports every shred error, including failures before
+// the signer service was created.
+func cleanupFailedStart(svc *service) error {
+	return svc.stopGreenlightSigner()
+}
+
+func startErrorWithCleanup(startErr error, svc *service) error {
+	if cleanupErr := cleanupFailedStart(svc); cleanupErr != nil {
+		logger.Logger.WithError(cleanupErr).Error("Failed to clean up Greenlight signer after start failure")
+		return errors.Join(startErr, cleanupErr)
 	}
+	return startErr
+}
+
+func shouldFailSetupOnNodeInfoError(backendType string, infoErr error, setupCompleted func() (bool, error)) (bool, error) {
+	if infoErr == nil || backendType != config.GreenlightBackendType {
+		return false, nil
+	}
+	complete, err := setupCompleted()
+	if err != nil {
+		return false, errors.Join(infoErr, fmt.Errorf("check setup state after node info failure: %w", err))
+	}
+	return !complete, nil
 }
 
 func (svc *service) startAppInternal(encryptionKey string) error {
@@ -372,7 +389,7 @@ func (svc *service) startAppInternal(encryptionKey string) error {
 		})
 		// GL signer may have been started inside launchGreenlight — stop it
 		// so keys are not left live after a failed unlock/start.
-		cleanupFailedStart(svc)
+		err = startErrorWithCleanup(err, svc)
 		cancelFn()
 		return err
 	}
@@ -384,13 +401,13 @@ func (svc *service) startAppInternal(encryptionKey string) error {
 	svc.startupState = "Connecting To Relay"
 	err = svc.startNostr(ctx)
 	if err != nil {
-		cleanupFailedStart(svc)
+		err = startErrorWithCleanup(err, svc)
 		cancelFn()
 		return err
 	}
 
 	svc.appCancelFn = cancelFn
-
+	svc.claimRunningSignerOwnership()
 	return nil
 }
 
@@ -413,6 +430,9 @@ func (svc *service) launchLNBackend(ctx context.Context, encryptionKey string) e
 	}
 
 	logger.Logger.Infof("Launching LN Backend: %s", lnBackend)
+	if lnBackend != config.GreenlightBackendType {
+		svc.glSignerDir = ""
+	}
 	var lnClient lnclient.LNClient
 	var err error
 	vssEnabled := false
@@ -493,6 +513,24 @@ func (svc *service) launchLNBackend(ctx context.Context, encryptionKey string) e
 	info, err := lnClient.GetInfo(infoCtx)
 	infoCancel()
 	if err != nil {
+		failSetup, gateErr := shouldFailSetupOnNodeInfoError(lnBackend, err, svc.cfg.SetupCompleted)
+		if gateErr != nil {
+			svc.lnClient = nil
+			shutdownErr := lnClient.Shutdown()
+			if shutdownErr != nil {
+				return errors.Join(gateErr, fmt.Errorf("shutdown greenlight client after setup probe failure: %w", shutdownErr))
+			}
+			return gateErr
+		}
+		if failSetup {
+			svc.lnClient = nil
+			setupErr := fmt.Errorf("greenlight node not ready during setup: %w", err)
+			if shutdownErr := lnClient.Shutdown(); shutdownErr != nil {
+				logger.Logger.WithError(shutdownErr).Warn("Failed to shut down Greenlight client after setup probe failure")
+				setupErr = errors.Join(setupErr, fmt.Errorf("shutdown greenlight client after setup probe failure: %w", shutdownErr))
+			}
+			return setupErr
+		}
 		logger.Logger.WithError(err).Error("Failed to fetch node info (continuing degraded)")
 	}
 	if info != nil {
@@ -619,6 +657,16 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			signerDir = env.GreenlightSignerDataDir
 		}
 	}
+	// Ownership is explicit: only the product path (Hub wrote the seed) or a
+	// non-product path that actually starts a local signer may shred it.
+	// A pending cleanup from an earlier failure is never discarded.
+	if svc.glCleanupDir != "" && svc.glCleanupDir != signerDir {
+		return nil, fmt.Errorf("previous greenlight seed cleanup is incomplete for %s; stop the hub to retry", svc.glCleanupDir)
+	}
+	svc.glSignerDir = ""
+	if product {
+		svc.glSignerDir = signerDir
+	}
 
 	credsPath, _ := svc.cfg.Get("GreenlightCredsPath", encryptionKey)
 	nodeURI, _ := svc.cfg.Get("GreenlightNodeURI", encryptionKey)
@@ -678,7 +726,6 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			certCleanup()
 		}
 		if err != nil {
-			_ = greenlight.ShredSeedFile(signerDir)
 			return nil, fmt.Errorf("greenlight provision: %w", err)
 		}
 		credsPath = dir
@@ -694,7 +741,6 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			svc.glSigner = NewGreenlightSignerService()
 		}
 		if err := svc.glSigner.Start(ctx, signerDir, glNet, env.GreenlightGlcliPath, env.GreenlightGlcliSHA256, svc.eventPublisher); err != nil {
-			_ = greenlight.ShredSeedFile(signerDir)
 			return nil, fmt.Errorf("start greenlight signer: %w", err)
 		}
 		if !waitForSignerRunning(svc.glSigner, 15*time.Second) {
@@ -702,8 +748,6 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			if errMsg == "" {
 				errMsg = "signer process not running"
 			}
-			_ = greenlight.ShredSeedFile(signerDir)
-			svc.glSigner.Stop()
 			return nil, fmt.Errorf("start greenlight signer: %s", errMsg)
 		}
 	} else {
@@ -767,16 +811,28 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 		cfg.JitMaxPaymentSizeMsat = env.GreenlightJitMaxPaymentSizeSat * 1000
 	}
 	if svc.glSigner != nil {
-		// wire the signer's health state into the node-status surface so
-		// an outage is visible (not misattributed to the node itself)
-		cfg.SignerStatusProvider = func() greenlight.SignerStatus {
-			return greenlight.SignerStatus{
-				Running:   svc.glSigner.IsRunning(),
-				LastError: svc.glSigner.LastError(),
-			}
-		}
+		// Capture the signer instance: stop clears ownership, not the
+		// object status readers may still hold.
+		cfg.SignerStatusProvider = signerStatusProvider(svc.glSigner)
 	}
 	return greenlight.NewGreenlightService(ctx, svc.eventPublisher, workdir, cfg)
+}
+
+func signerStatusProvider(s *GreenlightSignerService) func() greenlight.SignerStatus {
+	return func() greenlight.SignerStatus {
+		return s.Status()
+	}
+}
+
+// claimRunningSignerOwnership marks a non-product seed for shred only after
+// the whole start succeeds. A failed start must leave an operator seed in place.
+func (svc *service) claimRunningSignerOwnership() {
+	if svc.glSignerDir != "" || svc.glSigner == nil {
+		return
+	}
+	if dir := svc.glSigner.dataDirPath(); dir != "" {
+		svc.glSignerDir = dir
+	}
 }
 
 // requireProductGlcliPin refuses to run the product Greenlight flow with an

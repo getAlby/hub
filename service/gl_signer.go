@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -74,12 +75,30 @@ func (s *GreenlightSignerService) Start(ctx context.Context, dataDir, network, g
 }
 
 func (s *GreenlightSignerService) Stop() {
+	if err := s.StopWithError(); err != nil {
+		logger.Logger.WithError(err).Warn("greenlight signer stop reported an error")
+	}
+}
+
+func (s *GreenlightSignerService) StopWithError() error {
+	return s.stop(true)
+}
+
+// StopProcess stops the supervised signer without deleting a seed the hub
+// does not own. Failed non-product starts use this path.
+func (s *GreenlightSignerService) StopProcess() error {
+	return s.stop(false)
+}
+
+func (s *GreenlightSignerService) stop(shred bool) error {
 	s.mu.Lock()
 	dataDir := s.dataDir
 	if !s.running {
 		s.mu.Unlock()
-		s.shredSeed(dataDir)
-		return
+		if !shred {
+			return nil
+		}
+		return s.shredSeed(dataDir)
 	}
 	s.running = false
 	cancel := s.cancelFn
@@ -90,21 +109,42 @@ func (s *GreenlightSignerService) Stop() {
 	}
 	s.killSigner()
 	s.wg.Wait()
-	s.shredSeed(dataDir)
+	if !shred {
+		logger.Logger.Info("Greenlight signer process stopped")
+		return nil
+	}
+	err := s.shredSeed(dataDir)
 	logger.Logger.Info("Greenlight signer service stopped")
+	return err
 }
 
-func (s *GreenlightSignerService) shredSeed(dataDir string) {
+func (s *GreenlightSignerService) dataDirPath() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dataDir
+}
+
+func (s *GreenlightSignerService) shredSeed(dataDir string) error {
 	if dataDir == "" {
-		return
+		return nil
 	}
 	if err := greenlight.ShredSeedFile(dataDir); err != nil {
-		logger.Logger.WithError(err).Warn("failed to shred greenlight hsm_secret")
+		return fmt.Errorf("shred greenlight hsm_secret: %w", err)
 	}
+	return nil
 }
 
 func (s *GreenlightSignerService) IsRunning() bool {
 	return s.processAlive()
+}
+
+func (s *GreenlightSignerService) Status() greenlight.SignerStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return greenlight.SignerStatus{
+		Running:   s.isRunningLocked(),
+		LastError: s.lastErr,
+	}
 }
 
 func (s *GreenlightSignerService) LastError() string {
@@ -201,12 +241,13 @@ func (s *GreenlightSignerService) ensure(ctx context.Context) error {
 }
 
 func (s *GreenlightSignerService) resolveBinary() (string, error) {
-	if s.glcli != "" {
-		if p, err := exec.LookPath(s.glcli); err == nil {
+	configured := s.configuredGlcli()
+	if configured != "" {
+		if p, err := exec.LookPath(configured); err == nil {
 			return p, nil
 		}
-		if _, err := os.Stat(s.glcli); err == nil {
-			return s.glcli, nil
+		if _, err := os.Stat(configured); err == nil {
+			return configured, nil
 		}
 	}
 	if p, err := exec.LookPath("glcli"); err == nil {
@@ -218,6 +259,12 @@ func (s *GreenlightSignerService) resolveBinary() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("glcli not found")
+}
+
+func (s *GreenlightSignerService) configuredGlcli() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.glcli
 }
 
 // verifyBinarySHA256 keeps the service-level helper used by the signer tests.
@@ -242,28 +289,165 @@ func checkGlcliCompat(bin string) error {
 }
 
 // reapOrphan kills a signer left behind by a previous hub process (hub
-// crash), but only if the pid really is our glcli for this data dir — a
-// stale pid file may point at an unrelated, reused pid.
-func (s *GreenlightSignerService) reapOrphan() {
+// crash), but only after proving the pid is the configured glcli binary for
+// this data dir and its argv is a signer run. It returns an error and keeps
+// the pid file when identity cannot be established or death is not confirmed,
+// so callers never report a successful cleanup with a live signer.
+func (s *GreenlightSignerService) reapOrphan(glcliPath string) error {
 	data, err := os.ReadFile(s.pidPath)
 	if err != nil {
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read signer pid file: %w", err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	_ = os.Remove(s.pidPath)
 	if err != nil || pid <= 1 {
-		return
+		_ = os.Remove(s.pidPath)
+		return nil
 	}
 	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(s.pidPath)
+			return nil
+		}
+		return fmt.Errorf("inspect orphan signer pid %d: %w", pid, err)
 	}
-	c := string(cmdline)
-	if strings.Contains(c, "glcli") && strings.Contains(c, s.dataDir) && strings.Contains(c, "signer") {
-		logger.Logger.WithField("pid", pid).Warn("killing orphaned greenlight signer from a previous hub run")
-		_ = syscall.Kill(-pid, syscall.SIGKILL) // own process group (Setsid)
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	if !hasSignerRunForDataDir(args, s.dataDir) {
+		// Not our signer; the pid file is stale.
+		_ = os.Remove(s.pidPath)
+		return nil
 	}
+	if glcliPath == "" {
+		return fmt.Errorf("cannot verify orphan signer pid %d: glcli path is unknown", pid)
+	}
+	if !matchesExecutable(pid, args, glcliPath) {
+		return fmt.Errorf("orphan signer pid %d does not match configured glcli %s", pid, glcliPath)
+	}
+	logger.Logger.WithField("pid", pid).Warn("killing orphaned greenlight signer from a previous hub run")
+	var killErr error
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		killErr = err
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		killErr = errors.Join(killErr, err)
+	}
+	if killErr != nil {
+		return fmt.Errorf("kill orphan signer pid %d: %w", pid, killErr)
+	}
+	if !waitForProcessDeath(pid, 2*time.Second) {
+		return fmt.Errorf("orphan signer pid %d is still alive after SIGKILL", pid)
+	}
+	_ = os.Remove(s.pidPath)
+	return nil
+}
+
+func hasSignerRunForDataDir(args []string, dataDir string) bool {
+	hasSigner, hasRun, hasDataDir := false, false, false
+	for i, arg := range args {
+		switch arg {
+		case "signer":
+			hasSigner = true
+		case "run":
+			hasRun = true
+		case "-d", "--data-dir":
+			if i+1 < len(args) && filepath.Clean(args[i+1]) == filepath.Clean(dataDir) {
+				hasDataDir = true
+			}
+		}
+	}
+	return hasSigner && hasRun && hasDataDir
+}
+
+func matchesExecutable(pid int, args []string, glcliPath string) bool {
+	if glcliPath == "" {
+		return false
+	}
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	exeReadable := err == nil
+	if exeReadable {
+		exe = strings.TrimSuffix(exe, " (deleted)")
+		if sameExecutable(exe, glcliPath) {
+			return true
+		}
+		// A shell script's exe is the interpreter. Match argv only then.
+		// A readable non-matching exe is a different program.
+		if !isScriptInterpreter(exe) {
+			return false
+		}
+	}
+	for _, arg := range args {
+		if sameExecutable(arg, glcliPath) {
+			return true
+		}
+	}
+	return false
+}
+
+func isScriptInterpreter(exe string) bool {
+	switch filepath.Base(exe) {
+	case "sh", "bash", "dash", "busybox":
+		return true
+	default:
+		return false
+	}
+}
+
+func waitForProcessDeath(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if processGone(pid) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func processGone(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	// A zombie is dead for cleanup purposes; its parent will reap it.
+	if idx := strings.LastIndex(string(stat), ") "); idx >= 0 && idx+2 < len(stat) {
+		return stat[idx+2] == 'Z'
+	}
+	return false
+}
+
+func sameExecutable(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
+}
+
+func reapGreenlightSigner(dataDir, glcliPath string) error {
+	if dataDir == "" {
+		return nil
+	}
+	s := NewGreenlightSignerService()
+	s.dataDir = dataDir
+	s.glcli = glcliPath
+	s.pidPath = filepath.Join(dataDir, "signer.pid")
+	return s.reapOrphan(glcliPath)
 }
 
 func (s *GreenlightSignerService) spawn() error {
@@ -277,7 +461,12 @@ func (s *GreenlightSignerService) spawn() error {
 	if err := checkGlcliCompat(bin); err != nil {
 		return err
 	}
-	s.reapOrphan()
+	s.mu.Lock()
+	s.glcli = bin
+	s.mu.Unlock()
+	if err := s.reapOrphan(bin); err != nil {
+		return fmt.Errorf("reap previous signer: %w", err)
+	}
 	backupPath := filepath.Join(s.dataDir, "backup.json")
 	args := []string{
 		"-d", s.dataDir,
@@ -292,6 +481,7 @@ func (s *GreenlightSignerService) spawn() error {
 	}
 	_ = logF.Chmod(0o600)
 	cmd := exec.Command(bin, args...) // #nosec G204 -- resolved glcli path, fixed argv, no shell
+	cmd.Env = greenlight.BuildSignerGlcliEnv(os.Environ(), s.network)
 	cmd.Stdout = logF
 	cmd.Stderr = logF
 	cmd.Stdin = nil
@@ -337,13 +527,16 @@ func (s *GreenlightSignerService) spawn() error {
 // never through the pid file (pids get reused).
 func (s *GreenlightSignerService) processAlive() bool {
 	s.mu.Lock()
-	done := s.done
-	s.mu.Unlock()
-	if done == nil {
+	defer s.mu.Unlock()
+	return s.isRunningLocked()
+}
+
+func (s *GreenlightSignerService) isRunningLocked() bool {
+	if s.done == nil {
 		return false
 	}
 	select {
-	case <-done:
+	case <-s.done:
 		return false
 	default:
 		return true

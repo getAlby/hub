@@ -112,6 +112,131 @@ func TestEnsureProvisionedHasDefaultDeadline(t *testing.T) {
 	}
 }
 
+func TestBuildGlcliEnvOverridesDeveloperCertPaths(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"GL_NOBODY_CRT=/attacker.crt",
+		"GL_NOBODY_KEY=/attacker-key.pem",
+		"GL_SCHEDULER_GRPC_URI=https://attacker.example",
+		"GL_CA_CRT=/attacker-ca.crt",
+		"GL_TESTING_FLAG=1",
+	}
+	env := buildGlcliEnv(base, "bitcoin", "/hub/client.crt", "/hub/client-key.pem")
+
+	want := map[string]string{
+		"PATH":          "/usr/bin",
+		"GL_NOBODY_CRT": "/hub/client.crt",
+		"GL_NOBODY_KEY": "/hub/client-key.pem",
+	}
+	got := map[string]string{}
+	for _, item := range env {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", item)
+		}
+		if _, exists := got[k]; exists {
+			t.Fatalf("duplicate env key %q", k)
+		}
+		got[k] = v
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	for _, k := range []string{"GL_SCHEDULER_GRPC_URI", "GL_CA_CRT", "GL_TESTING_FLAG"} {
+		if _, exists := got[k]; exists {
+			t.Fatalf("hostile dev variable %s survived in product env", k)
+		}
+	}
+}
+
+func TestEnsureProvisionedScrubsProductEnvironment(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "env")
+	t.Setenv("GL_PROVISION_TEST_ENV", marker)
+	t.Setenv("GL_SCHEDULER_GRPC_URI", "https://attacker.example")
+	t.Setenv("GL_CA_CRT", "/attacker-ca.crt")
+	t.Setenv("GL_TESTING_FLAG", "1")
+	t.Setenv("GL_NOBODY_CRT", "/attacker.crt")
+	t.Setenv("GL_NOBODY_KEY", "/attacker-key.pem")
+	bin := provisionTestGlcli(t, "#!/bin/sh\nenv > \"$GL_PROVISION_TEST_ENV\"\nexit 0\n")
+
+	_, _, _ = EnsureProvisioned(context.Background(), ProvisionOptions{
+		DataDir: t.TempDir(), Network: "bitcoin", GlcliPath: bin,
+		NobodyCrt: "/hub/client.crt", NobodyKey: "/hub/client-key.pem",
+		Mnemonic: provisionTestMnemonic,
+	})
+
+	contents, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("glcli did not capture its environment: %v", err)
+	}
+	got := map[string]string{}
+	for _, item := range strings.Split(strings.TrimSpace(string(contents)), "\n") {
+		k, v, ok := strings.Cut(item, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	for _, k := range []string{"GL_SCHEDULER_GRPC_URI", "GL_CA_CRT", "GL_TESTING_FLAG"} {
+		if _, exists := got[k]; exists {
+			t.Fatalf("hostile development variable %s reached glcli", k)
+		}
+	}
+	if got["GL_NOBODY_CRT"] != "/hub/client.crt" || got["GL_NOBODY_KEY"] != "/hub/client-key.pem" {
+		t.Fatalf("developer certificate paths were not overridden: %v", got)
+	}
+}
+
+func TestSignerGlcliEnvScrubsProductEnvironment(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"GL_SCHEDULER_GRPC_URI=https://attacker.example",
+		"GL_CA_CRT=/attacker-ca.crt",
+		"GL_NOBODY_CRT=/attacker.crt",
+		"GL_NOBODY_KEY=/attacker-key.pem",
+		"GL_TESTING_FLAG=1",
+	}
+	env := BuildSignerGlcliEnv(base, "bitcoin")
+	got := map[string]string{}
+	for _, item := range env {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", item)
+		}
+		got[k] = v
+	}
+	if got["PATH"] != "/usr/bin" {
+		t.Fatalf("PATH was not preserved: %v", got)
+	}
+	for _, k := range []string{"GL_SCHEDULER_GRPC_URI", "GL_CA_CRT", "GL_NOBODY_CRT", "GL_NOBODY_KEY", "GL_TESTING_FLAG"} {
+		if _, exists := got[k]; exists {
+			t.Fatalf("signer environment leaked %s", k)
+		}
+	}
+}
+
+func TestSignerGlcliEnvPreservesRegtestEnvironment(t *testing.T) {
+	base := []string{
+		"GL_SCHEDULER_GRPC_URI=https://localhost:40671",
+		"GL_CA_CRT=/regtest/ca.pem",
+		"GL_NOBODY_CRT=/regtest/nobody.crt",
+		"GL_NOBODY_KEY=/regtest/nobody-key.pem",
+		"GL_TESTING_FLAG=1",
+	}
+	env := BuildSignerGlcliEnv(base, "regtest")
+	got := map[string]string{}
+	for _, item := range env {
+		k, v, _ := strings.Cut(item, "=")
+		got[k] = v
+	}
+	for _, k := range []string{"GL_SCHEDULER_GRPC_URI", "GL_CA_CRT", "GL_NOBODY_CRT", "GL_NOBODY_KEY", "GL_TESTING_FLAG"} {
+		if _, exists := got[k]; !exists {
+			t.Fatalf("regtest signer environment lost %s", k)
+		}
+	}
+}
+
 func TestScheduleNodeURIForRegtestVerifiesGlcliHash(t *testing.T) {
 	bin := provisionTestGlcli(t, "#!/bin/sh\nexit 0\n")
 	if _, err := ScheduleNodeURIForRegtest(t.TempDir(), "regtest", bin, strings.Repeat("0", 64)); err == nil {

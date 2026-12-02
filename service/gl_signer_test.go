@@ -105,6 +105,71 @@ func TestSignerSupervisorRespawn(t *testing.T) {
 	}
 }
 
+func TestStopWithErrorReportsShredFailure(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dataDir, "hsm_secret"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := NewGreenlightSignerService()
+	s.dataDir = dataDir
+	err := s.StopWithError()
+	if err == nil {
+		t.Fatal("expected shred failure to be returned")
+	}
+	if !strings.Contains(err.Error(), "hsm_secret") {
+		t.Fatalf("unexpected shred error: %v", err)
+	}
+}
+
+func TestSignerSpawnScrubsProductEnvironment(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "env")
+	t.Setenv("GL_TEST_SIGNER_ENV", marker)
+	t.Setenv("GL_SCHEDULER_GRPC_URI", "https://attacker.example")
+	t.Setenv("GL_CA_CRT", "/attacker-ca.crt")
+	t.Setenv("GL_NOBODY_CRT", "/attacker.crt")
+	t.Setenv("GL_NOBODY_KEY", "/attacker-key.pem")
+	t.Setenv("GL_TESTING_FLAG", "1")
+
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do\n" +
+		"  if [ \"$a\" = --help ]; then echo 'Usage: glcli signer run --backup-path <BACKUP_PATH>'; exit 0; fi\n" +
+		"  if [ \"$a\" = --version ]; then echo 'gl-cli test'; exit 0; fi\n" +
+		"done\n" +
+		"env > \"$GL_TEST_SIGNER_ENV\"\n" +
+		"exec sleep 300\n"
+	bin := filepath.Join(t.TempDir(), "glcli")
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	s := NewGreenlightSignerService()
+	s.dataDir = dataDir
+	s.network = "bitcoin"
+	s.glcli = bin
+	s.pidPath = filepath.Join(dataDir, "signer.pid")
+	if err := s.spawn(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.killSigner()
+
+	contents, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("signer did not capture its environment: %v", err)
+	}
+	got := map[string]string{}
+	for _, item := range strings.Split(strings.TrimSpace(string(contents)), "\n") {
+		k, v, ok := strings.Cut(item, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	for _, k := range []string{"GL_SCHEDULER_GRPC_URI", "GL_CA_CRT", "GL_NOBODY_CRT", "GL_NOBODY_KEY", "GL_TESTING_FLAG"} {
+		if _, exists := got[k]; exists {
+			t.Fatalf("signer process inherited %s", k)
+		}
+	}
+}
+
 func TestSignerStartInvalidNetworkDoesNotLeaveRunning(t *testing.T) {
 	s := NewGreenlightSignerService()
 	if err := s.Start(context.Background(), t.TempDir(), "", "", "", nil); err == nil {
