@@ -523,12 +523,19 @@ func phoenixInvoiceToTransaction(invoiceRes *InvoiceResponse) (*lnclient.Transac
 
 	expiresAt := time.UnixMilli(int64(paymentRequest.CreatedAt) * 1000).Add(time.Duration(paymentRequest.Expiry) * time.Second).Unix()
 
+	// for paid invoices phoenixd reports the amount actually received, which
+	// differs from the invoice amount when the invoice was overpaid
+	amountMsat := paymentRequest.MSatoshi
+	if invoiceRes.IsPaid && invoiceRes.ReceivedSat > 0 {
+		amountMsat = invoiceRes.ReceivedSat * 1000
+	}
+
 	return &lnclient.Transaction{
 		Type:            "incoming",
 		Invoice:         invoiceRes.Invoice,
 		Preimage:        invoiceRes.Preimage,
 		PaymentHash:     invoiceRes.PaymentHash,
-		AmountMsat:      paymentRequest.MSatoshi,
+		AmountMsat:      amountMsat,
 		FeesPaidMsat:    invoiceRes.FeesSat * 1000,
 		CreatedAt:       time.UnixMilli(invoiceRes.CreatedAt).Unix(),
 		Description:     invoiceRes.Description,

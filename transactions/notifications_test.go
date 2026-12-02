@@ -42,7 +42,7 @@ func TestNotifications_ReceivedKnownPayment(t *testing.T) {
 
 	incomingTransaction, err := transactionsService.LookupTransaction(ctx, tests.MockLNClientTransaction.PaymentHash, nil, svc.LNClient, nil)
 	assert.NoError(t, err)
-	assert.Equal(t, uint64(123000), incomingTransaction.AmountMsat)
+	assert.Equal(t, uint64(tests.MockLNClientTransaction.AmountMsat), incomingTransaction.AmountMsat)
 	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, incomingTransaction.State)
 	assert.Equal(t, tests.MockLNClientTransaction.Preimage, *incomingTransaction.Preimage)
 	assert.Zero(t, incomingTransaction.FeeReserveMsat)
@@ -86,11 +86,43 @@ func TestNotifications_ReceivedKnownPaymentWithoutInvoice(t *testing.T) {
 	incomingTransaction, err := transactionsService.LookupTransaction(ctx, tests.MockLNClientTransaction.PaymentHash, nil, svc.LNClient, nil)
 	require.NoError(t, err)
 	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, incomingTransaction.State)
-	assert.Equal(t, uint64(123000), incomingTransaction.AmountMsat)
+	assert.Equal(t, uint64(120000), incomingTransaction.AmountMsat)
 
 	transactions := []db.Transaction{}
 	result := svc.DB.Find(&transactions)
 	assert.Equal(t, int64(1), result.RowsAffected)
+}
+
+func TestNotifications_ReceivedKnownPayment_UpdatesAmountToReceived(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	// invoice for 20,000 sats that was overpaid to 31,000 sats
+	svc.DB.Create(&db.Transaction{
+		State:          constants.TRANSACTION_STATE_PENDING,
+		Type:           constants.TRANSACTION_TYPE_INCOMING,
+		PaymentRequest: tests.MockLNClientTransaction.Invoice,
+		PaymentHash:    tests.MockLNClientTransaction.PaymentHash,
+		AmountMsat:     20000000,
+	})
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	receivedTransaction := *tests.MockLNClientTransaction
+	receivedTransaction.AmountMsat = 31000000
+
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event:      "nwc_lnclient_payment_received",
+		Properties: &receivedTransaction,
+	}, map[string]interface{}{})
+
+	incomingTransaction, err := transactionsService.LookupTransaction(ctx, tests.MockLNClientTransaction.PaymentHash, nil, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, incomingTransaction.State)
+	assert.Equal(t, uint64(31000000), incomingTransaction.AmountMsat)
 }
 
 func TestNotifications_ReceivedUnknownPayment(t *testing.T) {

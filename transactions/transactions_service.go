@@ -821,6 +821,9 @@ func (svc *transactionsService) checkUnsettledTransaction(ctx context.Context, t
 	}
 	// update transaction state
 	if lnClientTransaction.SettledAt != nil {
+		if transaction.Type == constants.TRANSACTION_TYPE_INCOMING && lnClientTransaction.AmountMsat > 0 {
+			transaction.AmountMsat = uint64(lnClientTransaction.AmountMsat)
+		}
 		_, err = svc.markTransactionSettled(transaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false)
 		if err != nil {
 			logger.Logger.WithError(err).Error("Failed to mark payment sent when checking unsettled transaction")
@@ -905,6 +908,9 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 			return
 		}
 
+		if lnClientTransaction.AmountMsat > 0 {
+			dbTransaction.AmountMsat = uint64(lnClientTransaction.AmountMsat)
+		}
 		if _, err := svc.markTransactionSettled(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"payment_hash": lnClientTransaction.PaymentHash,
@@ -1561,6 +1567,7 @@ func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transac
 		err = tx.Model(dbTransaction).Updates(map[string]interface{}{
 			"State":          constants.TRANSACTION_STATE_SETTLED,
 			"Preimage":       &preimage,
+			"AmountMsat":     dbTransaction.AmountMsat,
 			"FeeMsat":        feeMsat,
 			"FeeReserveMsat": 0,
 			"SettledAt":      &settledAt,

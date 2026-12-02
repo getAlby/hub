@@ -1608,6 +1608,13 @@ func lndInvoiceToTransaction(invoice *lnrpc.Invoice) *lnclient.Transaction {
 		metadata["tlv_records"] = tlvRecords
 	}
 
+	// for settled invoices LND reports the amount actually paid in AmtPaidMsat,
+	// which differs from ValueMsat when the invoice was overpaid or amountless
+	amountMsat := invoice.ValueMsat
+	if invoice.State == lnrpc.Invoice_SETTLED && invoice.AmtPaidMsat > 0 {
+		amountMsat = invoice.AmtPaidMsat
+	}
+
 	return &lnclient.Transaction{
 		Type:            "incoming",
 		Invoice:         invoice.PaymentRequest,
@@ -1615,7 +1622,7 @@ func lndInvoiceToTransaction(invoice *lnrpc.Invoice) *lnclient.Transaction {
 		DescriptionHash: hex.EncodeToString(invoice.DescriptionHash),
 		Preimage:        preimage,
 		PaymentHash:     hex.EncodeToString(invoice.RHash),
-		AmountMsat:      invoice.ValueMsat,
+		AmountMsat:      amountMsat,
 		CreatedAt:       invoice.CreationDate,
 		SettledAt:       settledAt,
 		ExpiresAt:       expiresAt,

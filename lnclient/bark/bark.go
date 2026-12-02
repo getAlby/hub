@@ -609,11 +609,18 @@ func (bs *BarkService) lightningReceiveToTransaction(receive *bark.LightningRece
 	}
 	expiresAtUnix := time.UnixMilli(int64(paymentRequest.CreatedAt) * 1000).Add(time.Duration(paymentRequest.Expiry) * time.Second).Unix()
 
+	// bark reports the receive's own amount, which is the amount actually
+	// received for amountless invoices and can differ from the invoice amount
+	amountMsat := paymentRequest.MSatoshi
+	if receive.AmountSats != nil {
+		amountMsat = int64(*receive.AmountSats) * 1000
+	}
+
 	tx := &lnclient.Transaction{
 		Type:            constants.TRANSACTION_TYPE_INCOMING,
 		Invoice:         receive.Invoice,
 		PaymentHash:     receive.PaymentHash,
-		AmountMsat:      paymentRequest.MSatoshi,
+		AmountMsat:      amountMsat,
 		CreatedAt:       int64(paymentRequest.CreatedAt),
 		ExpiresAt:       &expiresAtUnix,
 		Description:     paymentRequest.Description,
