@@ -106,6 +106,10 @@ type GreenlightService struct {
 	jitRefused    bool // set when RefuseJitAfterLspViolation and a skim is seen
 
 	reconciler payReconciler
+
+	// per-channel absolute funding depth required (see ListChannels)
+	confMtx      sync.Mutex
+	confRequired map[string]uint32
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -786,17 +790,18 @@ func (g *GreenlightService) ListChannels(ctx context.Context) ([]lnclient.Channe
 		// We could check the funding-confirms config but it's only for remote openers
 		// In reality channels often confirm with 3 or 6 confirmations
 		ConfirmationsRequired := uint32(6)
+		openingNeedsMore, openingHint := uint32(0), false
 		if isConfirmedState(channel.State) {
 			ConfirmationsRequired = 0
 		} else if isOpeningState(channel.State) {
-			confRequired, errStr := confirmationsRequiredFromStatus(channel.Status)
-			if errStr != nil {
-				logger.Logger.Error(*errStr)
-				errorStrings = append(errorStrings, *errStr)
-			} else {
-				ConfirmationsRequired = confRequired
+			// CLN replaces the "Funding needs N more confirmations" status
+			// with transient ones (e.g. "Sent reestablish, waiting for
+			// theirs" after a reconnect), so a missing hint is normal, not
+			// an error (live testnet B3). Resolved below once the depth is
+			// known.
+			if needMore, errStr := confirmationsRequiredFromStatus(channel.Status); errStr == nil {
+				openingNeedsMore, openingHint = needMore, true
 			}
-
 		} else {
 			errStr := fmt.Sprintf("unexpected clngrpc.ChannelState: %#v", channel.State)
 			logger.Logger.Error(errStr)
@@ -827,6 +832,10 @@ func (g *GreenlightService) ListChannels(ctx context.Context) ([]lnclient.Channe
 			}
 		} else {
 			Confirmations = 0
+		}
+
+		if isOpeningState(channel.State) {
+			ConfirmationsRequired = g.openingConfirmationsRequired(hex.EncodeToString(channel.ChannelId), Confirmations, openingNeedsMore, openingHint)
 		}
 
 		isActive := channel.State == clngrpc.ChannelState_ChanneldNormal && channel.PeerConnected
@@ -1946,6 +1955,38 @@ func localFeePPM(ch *clngrpc.ListpeerchannelsChannels) uint32 {
 	}
 	return l.FeeProportionalMillionths
 }
+
+// openingConfirmationsRequired turns CLN's relative "needs N more" hint
+// into the absolute depth the UI shows ("x of y"), remembering it per
+// channel so a later status without the hint keeps a stable answer. With no
+// hint ever seen it never reports less than the current depth (the funding
+// may be deep enough and waiting on the peer's channel_ready).
+func (g *GreenlightService) openingConfirmationsRequired(channelID string, confirmations, needMore uint32, hint bool) uint32 {
+	g.confMtx.Lock()
+	defer g.confMtx.Unlock()
+	if g.confRequired == nil {
+		g.confRequired = map[string]uint32{}
+	}
+	if hint {
+		required := confirmations + needMore
+		if needMore == 0 && confirmations == 0 {
+			required = 0
+		}
+		g.confRequired[channelID] = required
+		return required
+	}
+	if required, ok := g.confRequired[channelID]; ok {
+		return max(required, confirmations)
+	}
+	if confirmations > 0 {
+		return confirmations
+	}
+	return defaultFundingConfirmations
+}
+
+// defaultFundingConfirmations is CLN's default funding-confirms, shown
+// only until the node reports a depth or a hint for the channel.
+const defaultFundingConfirmations = 3
 
 func confirmationsRequiredFromStatus(status []string) (uint32, *string) {
 	reStatus := regexp.MustCompile(`.*Funding needs (\d+) more confirmations to be ready.*`)
