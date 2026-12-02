@@ -254,6 +254,7 @@ export type AutoSwapConfig = {
   balanceThresholdSat: number;
   swapAmountSat: number;
   destination: string;
+  destinationType: "" | "address" | "xpub";
 };
 
 export type SwapInfo = {

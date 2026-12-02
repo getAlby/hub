@@ -880,8 +880,15 @@ func (api *api) GetAutoSwapConfig() (*GetAutoSwapConfigResponse, error) {
 	swapOutAmountStr, _ := api.cfg.Get(config.AutoSwapAmountKey, "")
 	swapOutDestination, _ := api.cfg.Get(config.AutoSwapDestinationKey, "")
 
-	if xpub := api.svc.GetSwapsService().GetDecryptedAutoSwapXpub(); xpub != "" {
+	swapOutDestinationType := ""
+	if swapOutDestination != "" {
+		swapOutDestinationType = "address"
+	}
+
+	xpub := api.svc.GetSwapsService().GetDecryptedAutoSwapXpub()
+	if xpub != "" {
 		swapOutDestination = xpub
+		swapOutDestinationType = "xpub"
 	}
 
 	swapOutEnabled := swapOutBalanceThresholdStr != "" && swapOutAmountStr != ""
@@ -904,6 +911,7 @@ func (api *api) GetAutoSwapConfig() (*GetAutoSwapConfigResponse, error) {
 		SwapAmount:          swapOutAmountSat,
 		SwapAmountSat:       swapOutAmountSat,
 		Destination:         swapOutDestination,
+		DestinationType:     swapOutDestinationType,
 	}, nil
 }
 

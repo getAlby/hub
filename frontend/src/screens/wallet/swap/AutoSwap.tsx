@@ -4,6 +4,7 @@ import {
   ClockIcon,
   CopyIcon,
   MoveRightIcon,
+  PencilIcon,
   XCircleIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -37,6 +38,7 @@ import { request } from "src/utils/request";
 
 export default function AutoSwap() {
   const { data: swapConfig } = useAutoSwapsConfig();
+  const [isEditing, setEditing] = useState(false);
 
   if (!swapConfig) {
     return <Loading />;
@@ -57,26 +59,49 @@ export default function AutoSwap() {
         }
       />
       <div className="w-full lg:max-w-lg min-w-0">
-        {swapConfig.enabled ? (
-          <ActiveSwapOutConfig swapConfig={swapConfig} />
-        ) : (
+        {!swapConfig.enabled ? (
           <AutoSwapOutForm />
+        ) : isEditing ? (
+          <AutoSwapOutForm
+            activeSwapConfig={swapConfig}
+            onClose={() => setEditing(false)}
+          />
+        ) : (
+          <ActiveSwapOutConfig
+            swapConfig={swapConfig}
+            onEdit={() => setEditing(true)}
+          />
         )}
       </div>
     </div>
   );
 }
 
-function AutoSwapOutForm() {
+function AutoSwapOutForm({
+  activeSwapConfig,
+  onClose,
+}: {
+  // set when editing the active auto swap
+  activeSwapConfig?: AutoSwapConfig;
+  onClose?: () => void;
+}) {
   const { mutate } = useAutoSwapsConfig();
   const { data: swapInfo, error: swapInfoError } = useSwapInfo("out");
 
-  const [isInternalSwap, setInternalSwap] = useState(true);
-  const [balanceThresholdSat, setBalanceThresholdSat] = useState("");
-  const [swapAmountSat, setSwapAmountSat] = useState("");
-  const [destination, setDestination] = useState("");
+  const [isInternalSwap, setInternalSwap] = useState(
+    !activeSwapConfig?.destination
+  );
+  const [balanceThresholdSat, setBalanceThresholdSat] = useState(
+    activeSwapConfig?.balanceThresholdSat.toString() || ""
+  );
+  const [swapAmountSat, setSwapAmountSat] = useState(
+    activeSwapConfig?.swapAmountSat.toString() || ""
+  );
+  const [destination, setDestination] = useState(
+    activeSwapConfig?.destination || ""
+  );
   const [externalType, setExternalType] = useState<"address" | "xpub">(
-    "address"
+    activeSwapConfig?.destinationType || "address"
   );
   const [unlockPassword, setUnlockPassword] = useState("");
   const [showUnlockPasswordDialog, setShowUnlockPasswordDialog] =
@@ -125,8 +150,13 @@ function AutoSwapOutForm() {
       });
       setUnlockPassword("");
       setShowUnlockPasswordDialog(false);
-      toast("Auto swap enabled successfully");
+      toast(
+        activeSwapConfig
+          ? "Auto swap updated successfully"
+          : "Auto swap enabled successfully"
+      );
       await mutate();
+      onClose?.();
     } catch (error) {
       toast("Failed to save auto swap settings", {
         description: (error as Error).message,
@@ -146,7 +176,16 @@ function AutoSwapOutForm() {
   }
 
   if (!swapInfo) {
-    return <SwapUnavailableAlert />;
+    return (
+      <div className="grid gap-4">
+        <SwapUnavailableAlert />
+        {activeSwapConfig && (
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -303,8 +342,19 @@ function AutoSwapOutForm() {
         </div>
         <div className="grid gap-1">
           <LoadingButton className="w-full" loading={loading}>
-            Begin Auto Swap
+            {activeSwapConfig ? "Save Changes" : "Begin Auto Swap"}
           </LoadingButton>
+          {activeSwapConfig && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full mt-2"
+              onClick={onClose}
+              disabled={loading}
+            >
+              Cancel
+            </Button>
+          )}
           <SwapProviderAttribution className="text-right" />
         </div>
       </form>
@@ -352,7 +402,13 @@ function AutoSwapOutForm() {
   );
 }
 
-function ActiveSwapOutConfig({ swapConfig }: { swapConfig: AutoSwapConfig }) {
+function ActiveSwapOutConfig({
+  swapConfig,
+  onEdit,
+}: {
+  swapConfig: AutoSwapConfig;
+  onEdit: () => void;
+}) {
   const { mutate } = useAutoSwapsConfig();
   const { data: swapInfo } = useSwapInfo("out");
 
@@ -443,10 +499,16 @@ function ActiveSwapOutConfig({ swapConfig }: { swapConfig: AutoSwapConfig }) {
           )}
         </div>
       </div>
-      <Button onClick={onDeactivate} disabled={loading} variant="outline">
-        <XCircleIcon />
-        Deactivate Auto Swap
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={onEdit} disabled={loading}>
+          <PencilIcon />
+          Edit Auto Swap
+        </Button>
+        <Button onClick={onDeactivate} disabled={loading} variant="outline">
+          <XCircleIcon />
+          Deactivate Auto Swap
+        </Button>
+      </div>
     </>
   );
 }
