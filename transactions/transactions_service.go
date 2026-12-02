@@ -1167,7 +1167,9 @@ func (svc *transactionsService) interceptSelfPayment(paymentRequest string, paym
 	}
 
 	if incomingTransaction.Preimage == nil {
-		return nil, errors.New("preimage is not set on transaction. Self payments not supported")
+		// e.g. a Greenlight LSPS2 JIT invoice: the hosted node creates it
+		// and never reveals the preimage before it is paid (live testnet B9)
+		return nil, errors.New("this invoice belongs to this hub but its preimage is unknown (for example a JIT channel invoice), so it cannot be paid internally; pay it from another wallet, or receive with inbound liquidity")
 	}
 
 	_, err := svc.markTransactionSettled(&incomingTransaction, *incomingTransaction.Preimage, uint64(0), true)
