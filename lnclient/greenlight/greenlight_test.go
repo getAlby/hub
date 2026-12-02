@@ -42,21 +42,22 @@ func TestMain(m *testing.M) {
 type mockNode struct {
 	clngrpc.UnimplementedNodeServer
 
-	mu           sync.Mutex
-	addrCount    int
-	invoices     map[string]*clngrpc.ListinvoicesInvoices // key: payment hash hex
-	preimages    map[string][]byte                        // key: payment hash hex
-	nextPayIndex uint64
-	keysendCh    chan []byte // raw IncomingPayment payloads pushed by tests
-	getinfoErr   error       // when set, Getinfo fails (simulates a wedged node)
-	receivable   *uint64     // when set, overrides mock inbound for JIT tests
-	xpayErr      error       // when set, Xpay fails with this error
-	keysendErr   error
-	pays         []*clngrpc.ListpaysPays
-	xpayCalls    int
-	xpayPreimage []byte // preimage Xpay reports (tests set sha256 = invoice hash)
-	bkprErr      error  // when set, BkprListAccountEvents fails (Greenlight has no bookkeeper)
-	walletTxs    *clngrpc.ListtransactionsResponse
+	mu            sync.Mutex
+	addrCount     int
+	withdrawCalls int
+	invoices      map[string]*clngrpc.ListinvoicesInvoices // key: payment hash hex
+	preimages     map[string][]byte                        // key: payment hash hex
+	nextPayIndex  uint64
+	keysendCh     chan []byte // raw IncomingPayment payloads pushed by tests
+	getinfoErr    error       // when set, Getinfo fails (simulates a wedged node)
+	receivable    *uint64     // when set, overrides mock inbound for JIT tests
+	xpayErr       error       // when set, Xpay fails with this error
+	keysendErr    error
+	pays          []*clngrpc.ListpaysPays
+	xpayCalls     int
+	xpayPreimage  []byte // preimage Xpay reports (tests set sha256 = invoice hash)
+	bkprErr       error  // when set, BkprListAccountEvents fails (Greenlight has no bookkeeper)
+	walletTxs     *clngrpc.ListtransactionsResponse
 
 	// hostile-node hooks (adversarial_test.go)
 	fundsOverride    *clngrpc.ListfundsResponse
@@ -413,6 +414,7 @@ func (m *mockNode) BkprListAccountEvents(ctx context.Context, req *clngrpc.Bkprl
 
 func (m *mockNode) Withdraw(ctx context.Context, req *clngrpc.WithdrawRequest) (*clngrpc.WithdrawResponse, error) {
 	m.mu.Lock()
+	m.withdrawCalls++
 	werr := m.withdrawErr
 	m.mu.Unlock()
 	if werr != nil {

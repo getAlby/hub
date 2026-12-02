@@ -115,3 +115,22 @@ func TestConnectPeerIsBounded(t *testing.T) {
 		t.Fatalf("connect not bounded: %s", time.Since(start))
 	}
 }
+
+// O1: RedeemOnchainFunds multiplied a uint64 sat amount by 1000 without a
+// bound; 18,446,744,073,709,552 sats wraps around and a far smaller sum is withdrawn.
+func TestO1_WithdrawAmountOverflowRejected(t *testing.T) {
+	node := newMockNode()
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	for _, amt := range []uint64{0, 18_446_744_073_709_552, 21_000_000*100_000_000 + 1} {
+		if _, err := svc.RedeemOnchainFunds(context.Background(), "bc1qmockaddress0001", amt, nil, false); err == nil {
+			t.Errorf("amount %d sats accepted", amt)
+		}
+	}
+	node.mu.Lock()
+	calls := node.withdrawCalls
+	node.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("withdraw RPC reached the node %d times for invalid amounts", calls)
+	}
+}

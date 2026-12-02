@@ -1404,6 +1404,12 @@ func (g *GreenlightService) RedeemOnchainFunds(ctx context.Context, toAddress st
 		"sendAll":   sendAll,
 	}).Debug("Redeem Onchain Funds")
 
+	// amount*1000 must not wrap: an overflowed amount would silently send a
+	// different (smaller) sum than requested.
+	if !sendAll && (amount == 0 || amount > maxAmountMsat/1000) {
+		return "", fmt.Errorf("invalid withdrawal amount %d sats", amount)
+	}
+
 	Satoshi := clngrpc.AmountOrAll{Value: &clngrpc.AmountOrAll_Amount{
 		Amount: &clngrpc.Amount{Msat: uint64(amount) * 1000},
 	}}
