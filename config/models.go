@@ -83,6 +83,9 @@ type AppConfig struct {
 	// Optional hard cap on the LSPS2 opening fee the hub accepts for a JIT
 	// invoice (sats). 0 = no cap beyond "fee must be below the amount".
 	GreenlightJitMaxFeeSat uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_SAT"`
+	// Maximum LSPS2 opening fee as a percentage of the invoice amount.
+	// 0 = default (25%). 100 = only "fee below the amount".
+	GreenlightJitMaxFeePercent uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_PERCENT"`
 	// Verified JIT payment-size bounds for the hosted LSP (sats). These are
 	// explicit because Greenlight's LspInvoice RPC does not expose a fee menu.
 	// 0 = unknown / do not display or enforce in the UI.

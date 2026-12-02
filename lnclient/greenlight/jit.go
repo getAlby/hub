@@ -24,7 +24,7 @@ func (g *GreenlightService) receiveAboveInbound(ctx context.Context, amountMsat,
 	}
 	jit, jitErr := g.lspInvoice(ctx, uint64(amountMsat), description, label)
 	if jitErr == nil {
-		if err := checkJitQuote(uint64(amountMsat), jit.OpeningFeeMsat, g.config.JitMaxFeeMsat); err != nil {
+		if err := checkJitQuote(uint64(amountMsat), jit.OpeningFeeMsat, g.config.JitMaxFeeMsat, g.config.JitMaxFeePercent); err != nil {
 			// The invoice exists on the node but is never handed out, so
 			// nobody can pay it and no channel is opened.
 			logger.Logger.WithFields(logrus.Fields{
@@ -112,10 +112,25 @@ func jitMaxAcceptableOpeningFeeMsat(amountMsat uint64) uint64 {
 	return max(jitMaxOpeningFeeBaseMsat, amountMsat/100*jitMaxOpeningFeePercentile)
 }
 
-func checkJitQuote(amountMsat, feeMsat, maxFeeMsat uint64) error {
+// defaultJitMaxFeePercent: live testnet B10 - a 3,000 sat JIT invoice
+// carried a 2,500 sat opening fee (83%), allowed by LDK's absolute ceiling
+// max(5,000 sats, 10%), which only bites above 5,000 sats. The user would
+// receive 500 sats of 3,000. Refuse quotes above a quarter of the amount
+// unless the operator opts into more (GREENLIGHT_JIT_MAX_FEE_PERCENT).
+const defaultJitMaxFeePercent = 25
+
+func checkJitQuote(amountMsat, feeMsat, maxFeeMsat, maxFeePercent uint64) error {
 	if feeMsat >= amountMsat {
 		return fmt.Errorf("cannot receive %s: the LSP channel-opening fee (%s) is not below the amount",
 			fmtSats(amountMsat), fmtSats(feeMsat))
+	}
+	if maxFeePercent == 0 {
+		maxFeePercent = defaultJitMaxFeePercent
+	}
+	if maxFeePercent < 100 && feeMsat > amountMsat/100*maxFeePercent+amountMsat%100*maxFeePercent/100 {
+		minAmount := feeMsat * 100 / maxFeePercent
+		return fmt.Errorf("cannot receive %s: the LSP channel-opening fee (%s) is more than %d%% of the amount; receive at least %s, or open a channel first",
+			fmtSats(amountMsat), fmtSats(feeMsat), maxFeePercent, fmtSats(minAmount))
 	}
 	if ceiling := jitMaxAcceptableOpeningFeeMsat(amountMsat); feeMsat > ceiling {
 		return fmt.Errorf("cannot receive %s: the LSP channel-opening fee (%s) is above the allowed maximum (%s)",

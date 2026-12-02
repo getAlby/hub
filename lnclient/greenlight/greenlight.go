@@ -60,6 +60,9 @@ type Config struct {
 	// JitMaxFeeMsat, when > 0, refuses a JIT invoice whose advertised
 	// LSPS2 opening fee is above it. A fee >= the amount is always refused.
 	JitMaxFeeMsat uint64
+	// JitMaxFeePercent caps the opening fee as a share of the amount
+	// (0 = defaultJitMaxFeePercent).
+	JitMaxFeePercent uint64
 	// JitMinPaymentSizeMsat and JitMaxPaymentSizeMsat are the verified
 	// payment-size bounds for the hosted LSP. 0 means unknown; no value is
 	// reported to /api/jit-channels-info and the UI does not constrain input.

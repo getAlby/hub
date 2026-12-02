@@ -22,9 +22,13 @@ func TestCheckJitQuote(t *testing.T) {
 		{"above base ceiling", 20_000_000, 5_000_001, 0, false},
 		{"10 percent ceiling ok", 16_000_000_000, 329_024_000, 0, true},
 		{"above 10 percent ceiling", 16_000_000_000, 1_600_000_001, 0, false},
+		// B10 (live testnet): 2,500 sat fee on a 3,000 sat invoice
+		{"B10 83 percent fee refused", 3_000_000, 2_500_000, 0, false},
+		{"25 percent fee ok", 10_000_000, 2_500_000, 0, true},
+		{"just above 25 percent", 9_999_000, 2_500_000, 0, false},
 	}
 	for _, c := range cases {
-		err := checkJitQuote(c.amount, c.fee, c.limit)
+		err := checkJitQuote(c.amount, c.fee, c.limit, 0)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err=%v, want ok=%v", c.name, err, c.ok)
 		}
@@ -67,5 +71,18 @@ func TestMakeInvoice_JitRefusedWhenFeeNotBelowAmount(t *testing.T) {
 	_, err := svc.MakeInvoice(context.Background(), 2_000_000, "all fee", "", 3600, nil)
 	if err == nil || !strings.Contains(err.Error(), "not below the amount") {
 		t.Fatalf("expected refusal, got %v", err)
+	}
+}
+
+func TestB10_JitFeePercentConfigurable(t *testing.T) {
+	if err := checkJitQuote(3_000_000, 2_500_000, 0, 100); err != nil {
+		t.Fatalf("percent=100 must only require fee < amount: %v", err)
+	}
+	if err := checkJitQuote(3_000_000, 1_000_000, 0, 50); err != nil {
+		t.Fatalf("33%% fee under a 50%% cap refused: %v", err)
+	}
+	err := checkJitQuote(3_000_000, 2_500_000, 0, 0)
+	if err == nil || !strings.Contains(err.Error(), "at least 10000 sats") {
+		t.Fatalf("expected a clear minimum-amount hint, got %v", err)
 	}
 }
