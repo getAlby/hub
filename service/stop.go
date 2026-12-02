@@ -39,30 +39,24 @@ func (svc *service) stopGreenlightSigner() error {
 	if svc.glSignerDir != "" && filepath.Clean(svc.glSignerDir) != filepath.Clean(svc.glCleanupDir) {
 		dirs = append(dirs, svc.glSignerDir)
 	}
+	// Stop the supervised signer first, without shredding. The reaper then
+	// handles only true orphans and proves none remain before any shred.
+	if svc.glSigner != nil {
+		errs = append(errs, svc.glSigner.StopProcess())
+	}
 	glcliPath := svc.glcliBinary()
-	reaped := map[string]string{}
 	for _, dir := range dirs {
 		if err := reapGreenlightSigner(dir, glcliPath); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		reaped[filepath.Clean(dir)] = dir
-	}
-	if svc.glSigner != nil {
-		signerDir := svc.glSigner.dataDirPath()
-		if signerDir != "" && reaped[filepath.Clean(signerDir)] != "" {
-			errs = append(errs, svc.glSigner.StopWithError())
-		} else {
-			errs = append(errs, svc.glSigner.StopProcess())
-		}
-	}
-	for _, dir := range reaped {
 		errs = append(errs, greenlight.ShredSeedFile(dir))
 	}
 	err := errors.Join(errs...)
 	if err == nil {
 		svc.glSignerDir = ""
 		svc.glCleanupDir = ""
+		svc.glSignerLaunchDir = ""
 		return nil
 	}
 	if svc.glCleanupDir == "" && svc.glSignerDir != "" {

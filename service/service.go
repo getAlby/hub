@@ -52,6 +52,7 @@ type service struct {
 	glSigner             *GreenlightSignerService
 	glSignerDir          string
 	glCleanupDir         string
+	glSignerLaunchDir    string
 }
 
 func NewService(ctx context.Context) (*service, error) {

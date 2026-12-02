@@ -255,3 +255,107 @@ func TestGlcliAccessIsSynchronized(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestCleanupMalformedPidWithLiveOrphanFailsClosed(t *testing.T) {
+	dataDir := t.TempDir()
+	_, done, _, _ := startFakeOrphanSigner(t, "gl-cli", dataDir)
+	if err := os.WriteFile(filepath.Join(dataDir, "signer.pid"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(dataDir, "hsm_secret")
+	if err := os.WriteFile(seed, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := &service{glSignerDir: dataDir}
+
+	if err := cleanupFailedStart(svc); err == nil {
+		t.Fatal("a malformed pid file must not prove the orphan is gone")
+	}
+	if _, err := os.Stat(seed); err != nil {
+		t.Fatal("cleanup shredded the seed while the orphan was still alive")
+	}
+	select {
+	case <-done:
+		t.Fatal("unidentified orphan was killed")
+	default:
+	}
+}
+
+func TestCleanupMalformedPidWithoutOrphanSucceeds(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "signer.pid"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(dataDir, "hsm_secret")
+	if err := os.WriteFile(seed, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := &service{glSignerDir: dataDir}
+
+	if err := cleanupFailedStart(svc); err != nil {
+		t.Fatalf("cleanup with a proven-absent orphan failed: %v", err)
+	}
+	if _, err := os.Stat(seed); !os.IsNotExist(err) {
+		t.Fatal("seed survived a cleanup with no signer process")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "signer.pid")); !os.IsNotExist(err) {
+		t.Fatal("malformed pid file was not removed after proving no orphan exists")
+	}
+}
+
+func TestCleanupFindsOrphanWithoutPidFile(t *testing.T) {
+	dataDir := t.TempDir()
+	_, done, _, script := startFakeOrphanSigner(t, "gl-cli", dataDir)
+	if err := os.Remove(filepath.Join(dataDir, "signer.pid")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GREENLIGHT_GLCLI_PATH", script)
+	seed := filepath.Join(dataDir, "hsm_secret")
+	if err := os.WriteFile(seed, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := &service{glSignerDir: dataDir}
+
+	if err := cleanupFailedStart(svc); err != nil {
+		t.Fatalf("cleanup did not find the orphan without a pid file: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("orphan without a pid file survived cleanup")
+	}
+	if _, err := os.Stat(seed); !os.IsNotExist(err) {
+		t.Fatal("seed survived a confirmed-dead orphan cleanup")
+	}
+}
+
+func TestClaimRunningSignerOwnershipIgnoresStaleSigner(t *testing.T) {
+	signer := NewGreenlightSignerService()
+	signer.dataDir = t.TempDir()
+	svc := &service{glSigner: signer}
+
+	svc.claimRunningSignerOwnership()
+	if svc.glSignerDir != "" {
+		t.Fatal("an unrelated successful start claimed a stale signer directory")
+	}
+}
+
+func TestClaimRunningSignerOwnershipUsesCurrentLaunch(t *testing.T) {
+	signer := NewGreenlightSignerService()
+	signer.dataDir = t.TempDir()
+	launchDir := t.TempDir()
+	svc := &service{glSigner: signer, glSignerLaunchDir: launchDir}
+
+	svc.claimRunningSignerOwnership()
+	if svc.glSignerDir != launchDir {
+		t.Fatalf("claimed %q, want current launch dir %q", svc.glSignerDir, launchDir)
+	}
+}
+
+func TestBeginGreenlightLaunchClearsStaleLaunchDir(t *testing.T) {
+	svc := &service{glSignerLaunchDir: t.TempDir()}
+	svc.beginGreenlightLaunch()
+	if svc.glSignerLaunchDir != "" {
+		t.Fatal("new launch inherited a stale signer launch dir")
+	}
+}

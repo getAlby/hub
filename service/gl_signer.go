@@ -294,39 +294,84 @@ func checkGlcliCompat(bin string) error {
 // the pid file when identity cannot be established or death is not confirmed,
 // so callers never report a successful cleanup with a live signer.
 func (s *GreenlightSignerService) reapOrphan(glcliPath string) error {
-	data, err := os.ReadFile(s.pidPath)
+	processes, err := findSignerProcesses(s.dataDir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+		return err
+	}
+	if len(processes) == 0 {
+		if err := os.Remove(s.pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale signer pid file: %w", err)
 		}
-		return fmt.Errorf("read signer pid file: %w", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		_ = os.Remove(s.pidPath)
-		return nil
-	}
-	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			_ = os.Remove(s.pidPath)
-			return nil
-		}
-		return fmt.Errorf("inspect orphan signer pid %d: %w", pid, err)
-	}
-	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
-	if !hasSignerRunForDataDir(args, s.dataDir) {
-		// Not our signer; the pid file is stale.
-		_ = os.Remove(s.pidPath)
 		return nil
 	}
 	if glcliPath == "" {
-		return fmt.Errorf("cannot verify orphan signer pid %d: glcli path is unknown", pid)
+		return fmt.Errorf("cannot verify orphan signer pid(s) %v: glcli path is unknown", processPids(processes))
 	}
-	if !matchesExecutable(pid, args, glcliPath) {
-		return fmt.Errorf("orphan signer pid %d does not match configured glcli %s", pid, glcliPath)
+	for _, proc := range processes {
+		if !matchesExecutable(proc.pid, proc.args, glcliPath) {
+			return fmt.Errorf("orphan signer pid %d does not match configured glcli %s", proc.pid, glcliPath)
+		}
 	}
-	logger.Logger.WithField("pid", pid).Warn("killing orphaned greenlight signer from a previous hub run")
+	for _, proc := range processes {
+		logger.Logger.WithField("pid", proc.pid).Warn("killing orphaned greenlight signer from a previous hub run")
+		if err := killOrphanProcess(proc.pid); err != nil {
+			return err
+		}
+	}
+	for _, proc := range processes {
+		if !waitForProcessDeath(proc.pid, 2*time.Second) {
+			return fmt.Errorf("orphan signer pid %d is still alive after SIGKILL", proc.pid)
+		}
+	}
+	if err := os.Remove(s.pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove signer pid file: %w", err)
+	}
+	return nil
+}
+
+type signerProcess struct {
+	pid  int
+	args []string
+}
+
+func processPids(processes []signerProcess) []int {
+	pids := make([]int, 0, len(processes))
+	for _, proc := range processes {
+		pids = append(pids, proc.pid)
+	}
+	return pids
+}
+
+// findSignerProcesses proves whether a signer for this data dir exists. It
+// scans procfs instead of trusting signer.pid, which may be stale, partial,
+// or deleted. A missing pid file is not proof that no signer is running.
+func findSignerProcesses(dataDir string) ([]signerProcess, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, fmt.Errorf("scan processes for orphan signer: %w", err)
+	}
+	var processes []signerProcess
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("inspect process %d for orphan signer: %w", pid, err)
+		}
+		args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+		if hasSignerRunForDataDir(args, dataDir) {
+			processes = append(processes, signerProcess{pid: pid, args: args})
+		}
+	}
+	return processes, nil
+}
+
+func killOrphanProcess(pid int) error {
 	var killErr error
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		killErr = err
@@ -337,10 +382,6 @@ func (s *GreenlightSignerService) reapOrphan(glcliPath string) error {
 	if killErr != nil {
 		return fmt.Errorf("kill orphan signer pid %d: %w", pid, killErr)
 	}
-	if !waitForProcessDeath(pid, 2*time.Second) {
-		return fmt.Errorf("orphan signer pid %d is still alive after SIGKILL", pid)
-	}
-	_ = os.Remove(s.pidPath)
 	return nil
 }
 
@@ -491,8 +532,10 @@ func (s *GreenlightSignerService) spawn() error {
 		return fmt.Errorf("spawn glcli signer: %w", err)
 	}
 	pid := cmd.Process.Pid
-	_ = os.WriteFile(s.pidPath, []byte(strconv.Itoa(pid)), 0o600) // informational + orphan reaping only
 	done := make(chan struct{})
+	if err := writePidFile(s.pidPath, pid); err != nil {
+		logger.Logger.WithError(err).Warn("failed to write signer pid file; orphan scan will still find the signer")
+	}
 	s.mu.Lock()
 	s.cmd = cmd
 	s.done = done
@@ -541,6 +584,22 @@ func (s *GreenlightSignerService) isRunningLocked() bool {
 	default:
 		return true
 	}
+}
+
+func writePidFile(path string, pid int) error {
+	tmp := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (s *GreenlightSignerService) killSigner() {

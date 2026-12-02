@@ -416,6 +416,7 @@ func (svc *service) launchLNBackend(ctx context.Context, encryptionKey string) e
 		logger.Logger.Error("LNClient already started")
 		return errors.New("LNClient already started")
 	}
+	svc.beginGreenlightLaunch()
 
 	svc.wg.Add(1)
 	go func() {
@@ -750,6 +751,7 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 			}
 			return nil, fmt.Errorf("start greenlight signer: %s", errMsg)
 		}
+		svc.glSignerLaunchDir = signerDir
 	} else {
 		if credsPath == "" || nodeURI == "" {
 			return nil, fmt.Errorf("greenlight requires mnemonic (setup) or GREENLIGHT_CREDS_PATH + GREENLIGHT_NODE_URI")
@@ -772,6 +774,7 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 				}
 				return nil, fmt.Errorf("start greenlight signer: %s", errMsg)
 			}
+			svc.glSignerLaunchDir = signerDir
 		} else {
 			logger.Logger.Info("No hsm_secret in greenlight workdir; assuming external signer (e.g. gl-testing)")
 		}
@@ -827,12 +830,20 @@ func signerStatusProvider(s *GreenlightSignerService) func() greenlight.SignerSt
 // claimRunningSignerOwnership marks a non-product seed for shred only after
 // the whole start succeeds. A failed start must leave an operator seed in place.
 func (svc *service) claimRunningSignerOwnership() {
-	if svc.glSignerDir != "" || svc.glSigner == nil {
+	if svc.glSignerLaunchDir == "" {
 		return
 	}
-	if dir := svc.glSigner.dataDirPath(); dir != "" {
-		svc.glSignerDir = dir
+	if svc.glSignerDir == "" {
+		svc.glSignerDir = svc.glSignerLaunchDir
 	}
+	svc.glSignerLaunchDir = ""
+}
+
+// beginGreenlightLaunch drops any per-launch signer state from a previous
+// attempt. The process-lifetime glSigner object is not proof that this launch
+// started a local signer.
+func (svc *service) beginGreenlightLaunch() {
+	svc.glSignerLaunchDir = ""
 }
 
 // requireProductGlcliPin refuses to run the product Greenlight flow with an
