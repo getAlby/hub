@@ -9,7 +9,12 @@ import (
 )
 
 // any line mentioning a mnemonic/seed phrase/secret is dropped entirely
-var reSecretLine = regexp.MustCompile(`(?im)^.*(mnemonic|seed phrase|hsm_secret contents|secret key|private key).*$`)
+var reSecretLine = regexp.MustCompile(`(?im)^.*(mnemonic|seed phrase|hsm_secret|\bseed\b|secret key|private key).*$`)
+
+// rePrivateKeyBlock matches a PEM private key block (a device key), up to
+// its END line or the end of the text if truncated. The BEGIN/END lines are
+// caught by reSecretLine, but the base64 body lines are not.
+var rePrivateKeyBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 
 var (
 	bip39Once sync.Once
@@ -32,6 +37,7 @@ func bip39WordSet() map[string]struct{} {
 // at sanitizeGlcliOutput's 4 KiB input cap. Over-long single lines are still
 // capped.
 func sanitizeLogText(s string) string {
+	s = rePrivateKeyBlock.ReplaceAllString(s, "[redacted]")
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		lines[i] = sanitizeGlcliOutput(l)
@@ -47,6 +53,7 @@ func sanitizeGlcliOutput(s string) string {
 	if len(s) > 4096 {
 		s = s[:4096]
 	}
+	s = rePrivateKeyBlock.ReplaceAllString(s, "[redacted]")
 	s = reSecretLine.ReplaceAllString(s, "[redacted]")
 	lines := strings.Split(s, "\n")
 	set := bip39WordSet()
