@@ -43,6 +43,7 @@ type mockNode struct {
 	clngrpc.UnimplementedNodeServer
 
 	mu           sync.Mutex
+	addrCount    int
 	invoices     map[string]*clngrpc.ListinvoicesInvoices // key: payment hash hex
 	preimages    map[string][]byte                        // key: payment hash hex
 	nextPayIndex uint64
@@ -455,7 +456,10 @@ func (m *mockNode) Offer(ctx context.Context, req *clngrpc.OfferRequest) (*clngr
 }
 
 func (m *mockNode) NewAddr(ctx context.Context, req *clngrpc.NewaddrRequest) (*clngrpc.NewaddrResponse, error) {
-	addr := "bc1qmockaddress0123456789abcdef"
+	m.mu.Lock()
+	m.addrCount++
+	addr := fmt.Sprintf("bc1qmockaddress%04d", m.addrCount)
+	m.mu.Unlock()
 	return &clngrpc.NewaddrResponse{
 		Bech32: &addr,
 	}, nil

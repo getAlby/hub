@@ -120,6 +120,8 @@ type GreenlightService struct {
 	// so the pump does not publish a TLV-less duplicate first
 	keysendMtx  sync.Mutex
 	keysendSeen map[string]time.Time
+
+	onchain onchainStateStore // see onchain_state.go
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -756,6 +758,15 @@ func (g *GreenlightService) listOnchainTransactionsFromWallet(ctx context.Contex
 		transactions = append(transactions, t)
 	}
 
+	estimates := make(map[string]uint64, len(transactions))
+	for _, t := range transactions {
+		estimates[t.TxId] = t.CreatedAt
+	}
+	stable := g.stableTxTimes(estimates)
+	for i := range transactions {
+		transactions[i].CreatedAt = stable[transactions[i].TxId]
+	}
+
 	sort.SliceStable(transactions, func(i, j int) bool {
 		return transactions[i].CreatedAt > transactions[j].CreatedAt
 	})
@@ -1207,12 +1218,6 @@ func (g *GreenlightService) GetNewOnchainAddress(ctx context.Context) (string, e
 
 	logger.Logger.WithField("resp", resp).Error("No known onchain address type returned")
 	return "", fmt.Errorf("unknown default onchain address type")
-}
-
-// GetUnusedOnchainAddress mirrors the CLN backend: CLN's newaddr always
-// hands out a fresh, never-used address, so it satisfies "unused".
-func (g *GreenlightService) GetUnusedOnchainAddress(ctx context.Context) (string, error) {
-	return g.GetNewOnchainAddress(ctx)
 }
 
 func (g *GreenlightService) ResetRouter(key string) error {
