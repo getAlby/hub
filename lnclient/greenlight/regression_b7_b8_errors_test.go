@@ -134,3 +134,12 @@ func TestO1_WithdrawAmountOverflowRejected(t *testing.T) {
 		t.Fatalf("withdraw RPC reached the node %d times for invalid amounts", calls)
 	}
 }
+
+// B8b (live testnet): the LSP's minimum-size error reads
+// "1000_msatmsat is below minimum 2501000_msatmsat"; show plain units.
+func TestB8bLspErrorUnitsAreClean(t *testing.T) {
+	got := lspErrorReason(errors.New(`status: Unknown, message: "Error code -32700: Requested payment size 1000_msatmsat is below minimum 2501000_msatmsat required by LSP"`))
+	if strings.Contains(got, "msatmsat") || !strings.Contains(got, "2501000 msat") {
+		t.Fatalf("unclean LSP error: %q", got)
+	}
+}

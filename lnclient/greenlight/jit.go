@@ -88,6 +88,8 @@ func lspErrorReason(err error) string {
 	if i := strings.LastIndex(msg, "Error code"); i >= 0 {
 		msg = msg[i:]
 	}
+	// the LSP formats amounts as "1000_msatmsat" (live testnet)
+	msg = strings.ReplaceAll(msg, "_msatmsat", " msat")
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
