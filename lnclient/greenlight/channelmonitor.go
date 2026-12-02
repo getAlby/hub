@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/getAlby/hub/config"
@@ -36,6 +37,7 @@ type channelRecord struct {
 	State      string `json:"state"`
 	ReadySent  bool   `json:"ready_sent,omitempty"`
 	ClosedSent bool   `json:"closed_sent,omitempty"`
+	StuckSent  bool   `json:"stuck_sent,omitempty"`
 	Capacity   uint64 `json:"capacity,omitempty"`
 	IsOutbound bool   `json:"is_outbound,omitempty"`
 	Public     bool   `json:"public,omitempty"`
@@ -156,6 +158,14 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 			changed = true
 		}
 
+		if !rec.StuckSent && isAwaitingLockin(c.State) && c.ShortChannelId != nil {
+			if confs, required, stuck := g.channelLockinStuck(rctx, c); stuck {
+				rec.StuckSent = true
+				changed = true
+				g.publishLockinStuck(rec, key, confs, required)
+			}
+		}
+
 		switch {
 		case c.State == clngrpc.ChannelState_ChanneldNormal && !rec.ReadySent:
 			rec.ReadySent = true
@@ -221,6 +231,91 @@ func (g *GreenlightService) publishChannelClosed(rec *channelRecord, reason []st
 			"counterparty_node_url": "https://amboss.space/node/" + rec.PeerId,
 			"reason":                reason,
 			"node_type":             config.GreenlightBackendType,
+		},
+	})
+}
+
+// Funding lock-in watchdog (live testnet B1): a funded channel stayed in
+// CHANNELD_AWAITING_LOCKIN with its funding tx 10 blocks deep and
+// channel_ready exchanged, because the hosted node never registered the
+// funding depth. LDK and CLN have no equivalent check (their own chain
+// backends drive lock-in); on Greenlight the chain view is the hosted
+// node's, so the hub must not show "opening" forever without saying so.
+// The channel is flagged in ListChannels and announced once.
+
+// lockinStuckMargin: blocks past the required depth before a channel that
+// is still not locked in is reported. Lock-in normally follows within a
+// block of reaching depth.
+const lockinStuckMargin = 6
+
+const lockinStuckEvent = "nwc_gl_channel_lockin_stuck"
+
+func isAwaitingLockin(s clngrpc.ChannelState) bool {
+	return s == clngrpc.ChannelState_ChanneldAwaitingLockin || s == clngrpc.ChannelState_DualopendAwaitingLockin
+}
+
+func lockinStuck(state clngrpc.ChannelState, confirmations, required uint32) bool {
+	if !isAwaitingLockin(state) || confirmations == 0 {
+		return false
+	}
+	return confirmations >= required+lockinStuckMargin
+}
+
+func lockinStuckMessage(confirmations, required uint32) string {
+	return fmt.Sprintf("Funding transaction is %d blocks deep (%d required) but the hosted Greenlight node has not locked the channel in. "+
+		"The funds are safe on-chain; this needs Greenlight support (the node is not tracking the funding depth).", confirmations, required)
+}
+
+// channelLockinStuck computes depth from the scid block and the node tip.
+func (g *GreenlightService) channelLockinStuck(ctx context.Context, c *clngrpc.ListpeerchannelsChannels) (uint32, uint32, bool) {
+	m := regexp.MustCompile(`^(\d+)x`).FindStringSubmatch(c.GetShortChannelId())
+	if len(m) < 2 {
+		return 0, 0, false
+	}
+	var block uint32
+	if _, err := fmt.Sscanf(m[1], "%d", &block); err != nil {
+		return 0, 0, false
+	}
+	info, err := g.client.Getinfo(ctx, &clngrpc.GetinfoRequest{})
+	if err != nil || info.Blockheight < block {
+		return 0, 0, false
+	}
+	confs := info.Blockheight - block + 1
+	id := hex.EncodeToString(c.ChannelId)
+	if needMore, errStr := confirmationsRequiredFromStatus(c.Status); errStr == nil {
+		g.openingConfirmationsRequired(id, confs, needMore, true) // remember the hint
+	}
+	required := g.lockinRequiredDepth(id)
+	return confs, required, lockinStuck(c.State, confs, required)
+}
+
+// lockinRequiredDepth is the depth the channel actually needs: the node's
+// own hint when one was seen, else a conservative 6 (peers commonly ask for
+// 3 or 6). Unlike the display value it never grows with the current depth.
+func (g *GreenlightService) lockinRequiredDepth(channelID string) uint32 {
+	g.confMtx.Lock()
+	defer g.confMtx.Unlock()
+	if r, ok := g.confRequired[channelID]; ok && r > 0 {
+		return r
+	}
+	return 6
+}
+
+func (g *GreenlightService) publishLockinStuck(rec *channelRecord, channelID string, confs, required uint32) {
+	logger.Logger.WithFields(logrus.Fields{
+		"channel_id":           channelID,
+		"counterparty_node_id": rec.PeerId,
+		"confirmations":        confs,
+		"required":             required,
+	}).Error("greenlight channel funding is confirmed but the hosted node has not locked it in")
+	g.publish(&events.Event{
+		Event: lockinStuckEvent,
+		Properties: map[string]interface{}{
+			"channel_id":           channelID,
+			"counterparty_node_id": rec.PeerId,
+			"confirmations":        confs,
+			"required":             required,
+			"node_type":            config.GreenlightBackendType,
 		},
 	})
 }

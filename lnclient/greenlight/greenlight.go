@@ -887,6 +887,12 @@ func (g *GreenlightService) ListChannels(ctx context.Context) ([]lnclient.Channe
 			ConfirmationsRequired = g.openingConfirmationsRequired(hex.EncodeToString(channel.ChannelId), Confirmations, openingNeedsMore, openingHint)
 		}
 
+		if isOpeningState(channel.State) {
+			if req := g.lockinRequiredDepth(hex.EncodeToString(channel.ChannelId)); lockinStuck(channel.State, Confirmations, req) {
+				errorStrings = append(errorStrings, lockinStuckMessage(Confirmations, req))
+			}
+		}
+
 		isActive := channel.State == clngrpc.ChannelState_ChanneldNormal && channel.PeerConnected
 
 		var Error *string
