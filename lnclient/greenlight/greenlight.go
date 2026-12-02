@@ -212,6 +212,9 @@ var greenlightKeepalive = keepalive.ClientParameters{
 	PermitWithoutStream: true,
 }
 
+// connectPeerTimeout bounds ConnectPeer regardless of the caller's deadline.
+var connectPeerTimeout = 30 * time.Second
+
 func normalizeNodeURI(uri string) string {
 	uri = strings.TrimPrefix(uri, "https://")
 	return strings.TrimPrefix(uri, "http://")
@@ -1001,9 +1004,18 @@ func (g *GreenlightService) ConnectPeer(ctx context.Context, connectPeerRequest 
 		Host: &socket,
 	}
 
+	// An unreachable host otherwise holds the caller for the node's full
+	// TCP timeout (live testnet: 112 s) when the caller's context carries
+	// a long deadline. The node may keep trying in the background; that is
+	// harmless (connect has no side effects beyond the peer link).
+	ctx, cancel := context.WithTimeout(ctx, connectPeerTimeout)
+	defer cancel()
 	_, err := g.client.ConnectPeer(ctx, req)
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to connect peer")
+		if status.Code(err) == codes.DeadlineExceeded {
+			return fmt.Errorf("connect to peer timed out after %s (is %s reachable?): %w", connectPeerTimeout, socket, err)
+		}
 		return err
 	}
 
@@ -1036,7 +1048,11 @@ func (g *GreenlightService) OpenChannel(ctx context.Context, openChannelRequest 
 	}
 	resp, err := g.client.FundChannel(ctx, req)
 	if err != nil {
+		err = sanitizeNodeError(err)
 		logger.Logger.WithError(err).Error("fundchannel failed")
+		if isNodeUnreachable(err) {
+			return nil, fmt.Errorf("fundchannel outcome unknown (the node may have broadcast the funding transaction; check channels before retrying): %w", err)
+		}
 		return nil, fmt.Errorf("fundchannel failed: %w", err)
 	}
 
@@ -1069,6 +1085,7 @@ func (g *GreenlightService) CloseChannel(ctx context.Context, closeChannelReques
 
 	_, err := g.client.Close(ctx, req)
 	if err != nil {
+		err = sanitizeNodeError(err)
 		logger.Logger.WithError(err).Error("Failed to close channel")
 		return fmt.Errorf("close failed: %w", err)
 	}
@@ -1377,7 +1394,13 @@ func (g *GreenlightService) RedeemOnchainFunds(ctx context.Context, toAddress st
 
 	resp, err := g.client.Withdraw(ctx, req)
 	if err != nil {
+		err = sanitizeNodeError(err)
 		logger.Logger.WithError(err).Error("withdraw failed")
+		if isNodeUnreachable(err) {
+			// The node may have signed and broadcast before the reply was
+			// lost: a blind retry could send the funds twice.
+			return "", fmt.Errorf("withdraw outcome unknown (the node may have broadcast the transaction; check on-chain transactions before retrying): %w", err)
+		}
 		return "", fmt.Errorf("withdraw failed: %w", err)
 	}
 

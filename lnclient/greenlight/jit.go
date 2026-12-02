@@ -19,8 +19,8 @@ import (
 // and verified on settle (jit_settle.go).
 func (g *GreenlightService) receiveAboveInbound(ctx context.Context, amountMsat, inbound int64, description, descriptionHash, label string) (*lnclient.Transaction, error) {
 	if g.isJitRefused() {
-		return nil, fmt.Errorf("cannot receive %d sats: JIT invoices refused after an LSP opening-fee violation (inbound %d sats)",
-			amountMsat/1000, inbound/1000)
+		return nil, fmt.Errorf("cannot receive %s: JIT invoices refused after an LSP opening-fee violation (inbound %s)",
+			fmtSats(amountMsat), fmtSats(inbound))
 	}
 	jit, jitErr := g.lspInvoice(ctx, uint64(amountMsat), description, label)
 	if jitErr == nil {
@@ -76,8 +76,8 @@ func (g *GreenlightService) receiveAboveInbound(ctx context.Context, amountMsat,
 	}
 	// A regular invoice above inbound capacity is unpayable: fail
 	// clearly instead of handing the payer a dead invoice.
-	return nil, fmt.Errorf("cannot receive %d sats: inbound liquidity is %d sats and the LSP could not open a channel (%s)",
-		amountMsat/1000, inbound/1000, lspErrorReason(jitErr))
+	return nil, fmt.Errorf("cannot receive %s: inbound liquidity is %s and the LSP could not open a channel (%s)",
+		fmtSats(amountMsat), fmtSats(inbound), lspErrorReason(jitErr))
 }
 
 func lspErrorReason(err error) string {
@@ -112,16 +112,33 @@ func jitMaxAcceptableOpeningFeeMsat(amountMsat uint64) uint64 {
 
 func checkJitQuote(amountMsat, feeMsat, maxFeeMsat uint64) error {
 	if feeMsat >= amountMsat {
-		return fmt.Errorf("cannot receive %d sats: the LSP channel-opening fee (%d sats) is not below the amount",
-			amountMsat/1000, feeMsat/1000)
+		return fmt.Errorf("cannot receive %s: the LSP channel-opening fee (%s) is not below the amount",
+			fmtSats(amountMsat), fmtSats(feeMsat))
 	}
 	if ceiling := jitMaxAcceptableOpeningFeeMsat(amountMsat); feeMsat > ceiling {
-		return fmt.Errorf("cannot receive %d sats: the LSP channel-opening fee (%d sats) is above the allowed maximum (%d sats)",
-			amountMsat/1000, feeMsat/1000, ceiling/1000)
+		return fmt.Errorf("cannot receive %s: the LSP channel-opening fee (%s) is above the allowed maximum (%s)",
+			fmtSats(amountMsat), fmtSats(feeMsat), fmtSats(ceiling))
 	}
 	if maxFeeMsat > 0 && feeMsat > maxFeeMsat {
-		return fmt.Errorf("cannot receive %d sats: the LSP channel-opening fee (%d sats) is above the configured maximum (%d sats, GREENLIGHT_JIT_MAX_FEE_SAT)",
-			amountMsat/1000, feeMsat/1000, maxFeeMsat/1000)
+		return fmt.Errorf("cannot receive %s: the LSP channel-opening fee (%s) is above the configured maximum (%s, GREENLIGHT_JIT_MAX_FEE_SAT)",
+			fmtSats(amountMsat), fmtSats(feeMsat), fmtSats(maxFeeMsat))
 	}
 	return nil
+}
+
+// fmtSats renders msat as sats without truncation: 1500 msat is "1.5 sats",
+// not "1 sats" (live testnet B8).
+func fmtSats[T int64 | uint64](msat T) string {
+	neg := ""
+	var m uint64
+	if msat < 0 {
+		neg, m = "-", uint64(-int64(msat)) // #nosec G115 -- sign handled
+	} else {
+		m = uint64(msat) // #nosec G115 -- non-negative
+	}
+	if m%1000 == 0 {
+		return fmt.Sprintf("%s%d sats", neg, m/1000)
+	}
+	frac := strings.TrimRight(fmt.Sprintf("%03d", m%1000), "0")
+	return fmt.Sprintf("%s%d.%s sats", neg, m/1000, frac)
 }

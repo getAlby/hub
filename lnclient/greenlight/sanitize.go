@@ -58,3 +58,38 @@ func sanitizeGlcliOutput(s string) string {
 
 // SanitizeOutput is the exported form for the hub's signer supervisor.
 func SanitizeOutput(s string) string { return sanitizeGlcliOutput(s) }
+
+// reLongHex matches hex blobs longer than any id the hub shows (a txid or
+// hash is 64 chars). CLN embeds raw signed transactions and PSBTs in some
+// errors (live testnet B7: a dust withdraw error carried the full signed
+// tx); they leak wallet UTXOs into logs and API responses.
+var reLongHex = regexp.MustCompile(`[0-9a-fA-F]{100,}`)
+
+// reLongBase64 matches long base64 blobs (PSBTs: "cHNidP8...").
+var reLongBase64 = regexp.MustCompile(`[A-Za-z0-9+/]{160,}={0,2}`)
+
+// sanitizeNodeError rewrites a node error for logs and API responses:
+// raw transactions/PSBTs are elided and secrets are removed.
+func sanitizeNodeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	clean := reLongHex.ReplaceAllString(msg, "[raw tx redacted]")
+	clean = reLongBase64.ReplaceAllString(clean, "[raw data redacted]")
+	clean = sanitizeGlcliOutput(clean)
+	if clean == msg {
+		return err
+	}
+	return &sanitizedError{msg: clean, cause: err}
+}
+
+// sanitizedError keeps errors.Is/As working (gRPC status checks) while
+// printing only the cleaned message.
+type sanitizedError struct {
+	msg   string
+	cause error
+}
+
+func (e *sanitizedError) Error() string { return e.msg }
+func (e *sanitizedError) Unwrap() error { return e.cause }

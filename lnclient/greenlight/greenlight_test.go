@@ -61,6 +61,8 @@ type mockNode struct {
 	fundsOverride    *clngrpc.ListfundsResponse
 	channelsOverride *clngrpc.ListpeerchannelsResponse
 	getinfoDelay     time.Duration
+	withdrawErr      error // when set, Withdraw fails with this error
+	connectBlock     bool  // when set, ConnectPeer blocks until the deadline
 
 	// LSPS2 / LspInvoice mock controls
 	lspInvoiceOK  bool   // when false, LspInvoice returns Unimplemented (default)
@@ -406,6 +408,12 @@ func (m *mockNode) BkprListAccountEvents(ctx context.Context, req *clngrpc.Bkprl
 }
 
 func (m *mockNode) Withdraw(ctx context.Context, req *clngrpc.WithdrawRequest) (*clngrpc.WithdrawResponse, error) {
+	m.mu.Lock()
+	werr := m.withdrawErr
+	m.mu.Unlock()
+	if werr != nil {
+		return nil, werr
+	}
 	return &clngrpc.WithdrawResponse{
 		Txid: mustHex("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"),
 	}, nil
@@ -426,6 +434,13 @@ func (m *mockNode) SetChannel(ctx context.Context, req *clngrpc.SetchannelReques
 }
 
 func (m *mockNode) ConnectPeer(ctx context.Context, req *clngrpc.ConnectRequest) (*clngrpc.ConnectResponse, error) {
+	m.mu.Lock()
+	block := m.connectBlock
+	m.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 	return &clngrpc.ConnectResponse{}, nil
 }
 
