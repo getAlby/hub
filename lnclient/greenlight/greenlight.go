@@ -110,6 +110,16 @@ type GreenlightService struct {
 	// per-channel absolute funding depth required (see ListChannels)
 	confMtx      sync.Mutex
 	confRequired map[string]uint32
+
+	// background goroutine lifecycle (see lifecycle.go)
+	bg           sync.WaitGroup
+	shutdownOnce sync.Once
+	pubkeyMtx    sync.RWMutex
+
+	// keysends already published by streamIncoming (with their TLVs),
+	// so the pump does not publish a TLV-less duplicate first
+	keysendMtx  sync.Mutex
+	keysendSeen map[string]time.Time
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -178,7 +188,7 @@ func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublis
 	if err != nil {
 		logger.Logger.WithError(err).Warn("greenlight node unreachable at boot — starting degraded; the health watchdog will keep probing (a frozen node may need a Blockstream restart)")
 	} else {
-		svc.pubkey = info.Pubkey
+		svc.setPubkey(info.Pubkey)
 		if svc.config.Network == "" {
 			svc.config.Network = info.Network
 		}
@@ -190,9 +200,9 @@ func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublis
 	// process, killing the node), so nwc_channel_ready/closed are not emitted
 	// by this backend. Incoming payments are covered by waitForInvoices (pump)
 	// and streamIncoming (keysends) below.
-	go svc.waitForInvoices(ctx)
-	go svc.streamIncoming(ctx)
-	go svc.runReconciler(ctx)
+	svc.goBackground(ctx, "invoice pump", svc.waitForInvoices)
+	svc.goBackground(ctx, "incoming stream", svc.streamIncoming)
+	svc.goBackground(ctx, "payment reconciler", svc.runReconciler)
 
 	// node health watchdog (health.go): detects a wedged/frozen node even
 	// when the node itself stops responding — GetNodeStatus then serves the
@@ -401,7 +411,17 @@ func (g *GreenlightService) SendKeysend(amount uint64, destination string, custo
 }
 
 func (g *GreenlightService) GetPubkey() string {
+	g.pubkeyMtx.RLock()
+	defer g.pubkeyMtx.RUnlock()
 	return g.pubkey
+}
+
+func (g *GreenlightService) setPubkey(pubkey string) {
+	g.pubkeyMtx.Lock()
+	defer g.pubkeyMtx.Unlock()
+	if pubkey != "" {
+		g.pubkey = pubkey
+	}
 }
 
 func (g *GreenlightService) GetInfo(ctx context.Context) (*lnclient.NodeInfo, error) {
@@ -742,18 +762,29 @@ func (g *GreenlightService) listOnchainTransactionsFromWallet(ctx context.Contex
 	return transactions, nil
 }
 
+// Shutdown stops every background goroutine (bounded wait, so a wedged
+// hosted node cannot block hub shutdown) and only then closes the gRPC
+// connection, so no goroutine publishes events or writes cursor files after
+// Shutdown returns. Idempotent, like the LDK backend's Shutdown.
 func (g *GreenlightService) Shutdown() error {
-	logger.Logger.Info("Cancelling greenlight context")
-	g.cancel()
-
-	logger.Logger.Info("Closing gRPC connections")
-	if g.conn != nil {
-		if err := g.conn.Close(); err != nil {
-			logger.Logger.WithError(err).Error("Failed to close greenlight gRPC connection")
+	g.shutdownOnce.Do(func() {
+		logger.Logger.Info("Cancelling greenlight context")
+		if g.cancel != nil {
+			g.cancel()
 		}
-	}
+		if !waitGroupTimeout(&g.bg, shutdownWaitTimeout) {
+			logger.Logger.Warn("greenlight background goroutines did not stop in time; closing the connection anyway")
+		}
 
-	logger.Logger.Info("greenlight backend shutdown complete")
+		logger.Logger.Info("Closing gRPC connections")
+		if g.conn != nil {
+			if err := g.conn.Close(); err != nil {
+				logger.Logger.WithError(err).Error("Failed to close greenlight gRPC connection")
+			}
+		}
+
+		logger.Logger.Info("greenlight backend shutdown complete")
+	})
 	return nil
 }
 

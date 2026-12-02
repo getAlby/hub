@@ -2,6 +2,7 @@ package greenlight
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -56,7 +57,7 @@ type nodeHealthStatus struct {
 }
 
 func (g *GreenlightService) startHealthWatchdog(ctx context.Context) {
-	go func() {
+	g.goBackground(ctx, "health watchdog", func(ctx context.Context) {
 		// immediate first check so GetNodeStatus is meaningful right away
 		_, _ = g.runHealthCheck(ctx)
 		ticker := time.NewTicker(g.healthCheckInterval)
@@ -74,7 +75,7 @@ func (g *GreenlightService) startHealthWatchdog(ctx context.Context) {
 					failures = 0
 					if !wasHealthy {
 						logger.Logger.Info("greenlight node health restored")
-						g.eventPublisher.Publish(&events.Event{
+						g.publish(&events.Event{
 							Event:      nodeHealthEvent,
 							Properties: map[string]interface{}{"healthy": true},
 						})
@@ -88,7 +89,7 @@ func (g *GreenlightService) startHealthWatchdog(ctx context.Context) {
 						"last_error": err,
 						"failures":   failures,
 					}).Error("greenlight node is unhealthy: RPC or invoice path stalled (possible frozen node — see runbook; Blockstream may need to restart it)")
-					g.eventPublisher.Publish(&events.Event{
+					g.publish(&events.Event{
 						Event: nodeHealthEvent,
 						Properties: map[string]interface{}{
 							"healthy": false,
@@ -99,7 +100,7 @@ func (g *GreenlightService) startHealthWatchdog(ctx context.Context) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 // runHealthCheck performs one health probe and caches the result. Returns
@@ -142,6 +143,11 @@ func (g *GreenlightService) checkNodeHealth(ctx context.Context) (bool, error) {
 	g.healthMtx.Lock()
 	g.lastInfo = info
 	g.healthMtx.Unlock()
+	// a degraded boot (node unreachable at startup) left the pubkey empty;
+	// fill it in on the first successful probe so get_info is correct
+	if len(info.Id) > 0 && g.GetPubkey() == "" {
+		g.setPubkey(hex.EncodeToString(info.Id))
+	}
 
 	// 2. invoice-path liveness: an outstanding pump call well past the 30s
 	// server timeout means the node stopped processing (hsmd wedge)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/getAlby/hub/events"
@@ -51,6 +52,7 @@ func (g *GreenlightService) waitForInvoices(ctx context.Context) {
 		logger.Logger.WithField("last_pay_index", lastPayIndex).Info("Resuming invoice pump from persisted pay index")
 	}
 
+	errBackoff := newBackoff(retryDelay, max(retryDelay, maxReconnectBackoff))
 	for {
 		select {
 		case <-ctx.Done():
@@ -70,17 +72,25 @@ func (g *GreenlightService) waitForInvoices(ctx context.Context) {
 		resp, err := g.client.WaitAnyInvoice(ctx, req)
 		g.markPumpCallDone()
 		if err != nil {
-			// timeout or transient error: retry
-			if !errors.Is(err, context.Canceled) {
-				logger.Logger.WithError(err).Debug("waitanyinvoice returned, retrying")
-			}
-			select {
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return
-			case <-time.After(retryDelay):
+			}
+			if isWaitTimeout(err) {
+				// normal end of the long-poll: re-poll at once. A fixed
+				// sleep here added up to 10 s to every incoming-payment
+				// notification.
+				errBackoff.reset()
+				continue
+			}
+			if !errors.Is(err, context.Canceled) {
+				logger.Logger.WithError(err).Debug("waitanyinvoice failed, retrying with backoff")
+			}
+			if !sleepOrDone(ctx, errBackoff.next()) {
+				return
 			}
 			continue
 		}
+		errBackoff.reset()
 		if resp == nil {
 			select {
 			case <-ctx.Done():
@@ -147,7 +157,11 @@ func (g *GreenlightService) waitForInvoices(ctx context.Context) {
 			"amount_msat":  tx.AmountMsat,
 		}).Info("Invoice paid")
 
-		if validIncomingPreimage(tx) {
+		if isKeysendLabel(resp.Label) && g.waitKeysendFromStream(ctx, tx.PaymentHash, resp.PaidAt) {
+			// streamIncoming already published it with its TLV records
+			// (boostagrams, sub-wallet routing); a second, TLV-less publish
+			// is not needed.
+		} else if validIncomingPreimage(tx) {
 			g.publish(&events.Event{
 				Event:      "nwc_lnclient_payment_received",
 				Properties: tx,
@@ -235,4 +249,54 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 		tx.FeesPaidMsat = i64(resp.AmountMsat.Msat - resp.AmountReceivedMsat.Msat)
 	}
 	return tx
+}
+
+// CLN's keysend plugin creates an invoice labelled "keysend-<time>" for each
+// received keysend, so keysends reach both the pump and StreamIncoming.
+func isKeysendLabel(label string) bool { return strings.HasPrefix(label, "keysend-") }
+
+const keysendStreamGrace = 3 * time.Second
+
+func (g *GreenlightService) markKeysendSeen(hash string) {
+	g.keysendMtx.Lock()
+	defer g.keysendMtx.Unlock()
+	if g.keysendSeen == nil {
+		g.keysendSeen = map[string]time.Time{}
+	}
+	now := time.Now()
+	for h, t := range g.keysendSeen {
+		if now.Sub(t) > 10*time.Minute {
+			delete(g.keysendSeen, h)
+		}
+	}
+	g.keysendSeen[hash] = now
+}
+
+func (g *GreenlightService) keysendWasSeen(hash string) bool {
+	g.keysendMtx.Lock()
+	defer g.keysendMtx.Unlock()
+	_, ok := g.keysendSeen[hash]
+	return ok
+}
+
+// waitKeysendFromStream gives the live stream (which carries the TLV
+// records) a short head start for a recent keysend. Old keysends (paid while
+// the hub was down; the stream never replays them) are published by the
+// pump at once so catch-up is never lost or slowed.
+func (g *GreenlightService) waitKeysendFromStream(ctx context.Context, hash string, paidAt *uint64) bool {
+	if paidAt != nil && time.Since(time.Unix(int64(*paidAt), 0)) > 2*time.Minute { // #nosec G115 -- unix time
+		return g.keysendWasSeen(hash)
+	}
+	deadline := time.Now().Add(keysendStreamGrace)
+	for {
+		if g.keysendWasSeen(hash) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		if !sleepOrDone(ctx, 100*time.Millisecond) {
+			return false
+		}
+	}
 }

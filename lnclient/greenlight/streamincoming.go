@@ -29,6 +29,7 @@ import (
 // StreamIncoming, request StreamIncomingFilter (empty), response
 // IncomingPayment{ oneof details { OffChainPayment offchain = 1 } }.
 func (g *GreenlightService) streamIncoming(ctx context.Context) {
+	b := newBackoff(2*time.Second, maxReconnectBackoff)
 	for {
 		select {
 		case <-ctx.Done():
@@ -41,7 +42,7 @@ func (g *GreenlightService) streamIncoming(ctx context.Context) {
 		}, "/greenlight.Node/StreamIncoming", grpc.ForceCodec(rawCodec{}))
 		if err != nil {
 			logger.Logger.WithError(err).Error("Failed to open StreamIncoming")
-			if !sleepOrDone(ctx, 10*time.Second) {
+			if !sleepOrDone(ctx, b.next()) {
 				return
 			}
 			continue
@@ -50,7 +51,7 @@ func (g *GreenlightService) streamIncoming(ctx context.Context) {
 		// empty StreamIncomingFilter
 		if err := stream.SendMsg(&emptyMessage{}); err != nil {
 			logger.Logger.WithError(err).Error("Failed to send StreamIncoming request")
-			if !sleepOrDone(ctx, 10*time.Second) {
+			if !sleepOrDone(ctx, b.next()) {
 				return
 			}
 			continue
@@ -70,12 +71,18 @@ func (g *GreenlightService) streamIncoming(ctx context.Context) {
 				}
 				break
 			}
+			b.reset()
 			offchain := msg.offchain
 			if offchain == nil {
 				continue
 			}
-			// invoice payments are handled by the WaitAnyInvoice pump
-			if offchain.Bolt11 != "" {
+			// Only keysends are published here; invoice payments belong to
+			// the WaitAnyInvoice pump. gl-plugin fills bolt11 from the
+			// invoice record for EVERY payment (keysends included: CLN's
+			// keysend plugin creates a "keysend-*" invoice), so the old
+			// bolt11 == "" test dropped every keysend and its TLV records
+			// (boostagrams, isolated sub-wallet routing).
+			if !isKeysendLabel(offchain.Label) && offchain.Bolt11 != "" {
 				continue
 			}
 
@@ -121,14 +128,15 @@ func (g *GreenlightService) streamIncoming(ctx context.Context) {
 				"amount_msat":  amountMsat,
 			}).Info("Incoming keysend payment")
 
-			g.eventPublisher.Publish(&events.Event{
+			g.markKeysendSeen(paymentHash)
+			g.publish(&events.Event{
 				Event:      "nwc_lnclient_payment_received",
 				Properties: transaction,
 			})
 		}
 
 		// stream ended: back off and resubscribe
-		if !sleepOrDone(ctx, 10*time.Second) {
+		if !sleepOrDone(ctx, b.next()) {
 			return
 		}
 	}
