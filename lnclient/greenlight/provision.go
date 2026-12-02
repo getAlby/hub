@@ -72,15 +72,41 @@ func WriteSeedFile(dataDir string, seed []byte) error {
 	return os.WriteFile(filepath.Join(dataDir, seedFileName), seed, 0o600)
 }
 
-func resolveGlcli(glcliPath string) (string, error) {
-	if glcliPath == "" {
-		glcliPath = "glcli"
+func resolveGlcli(glcliPath string) (string, error) { return ResolveGlcli(glcliPath) }
+
+// ResolveGlcli is the single place the hub decides which glcli binary runs
+// (provisioning, signer, orphan reaping). glcli reads the plaintext
+// hsm_secret, so the choice must be explicit and fail closed:
+//   - an explicit path (argument, else GREENLIGHT_GLCLI_PATH) is the only
+//     candidate; if it does not exist the call fails instead of silently
+//     running some other glcli found on the system;
+//   - with nothing configured: "glcli" on PATH, then the cargo install
+//     location of the user the hub runs as ($HOME/.cargo/bin), then
+//     /usr/local/bin. Never a hardcoded /root path.
+func ResolveGlcli(glcliPath string) (string, error) {
+	configured := strings.TrimSpace(glcliPath)
+	if configured == "" {
+		configured = strings.TrimSpace(os.Getenv("GREENLIGHT_GLCLI_PATH"))
 	}
-	if bin, err := exec.LookPath(glcliPath); err == nil {
+	if configured != "" {
+		if bin, err := exec.LookPath(configured); err == nil {
+			if abs, aerr := filepath.Abs(bin); aerr == nil {
+				return abs, nil
+			}
+			return bin, nil
+		}
+		return "", fmt.Errorf("configured glcli %q not found or not executable (GREENLIGHT_GLCLI_PATH)", configured)
+	}
+	if bin, err := exec.LookPath("glcli"); err == nil {
 		return bin, nil
 	}
-	for _, p := range []string{"/root/.cargo/bin/glcli", "/usr/local/bin/glcli"} {
-		if _, e := os.Stat(p); e == nil {
+	var candidates []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, ".cargo", "bin", "glcli"))
+	}
+	candidates = append(candidates, "/usr/local/bin/glcli")
+	for _, p := range candidates {
+		if st, e := os.Stat(p); e == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return p, nil
 		}
 	}

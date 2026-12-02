@@ -241,24 +241,7 @@ func (s *GreenlightSignerService) ensure(ctx context.Context) error {
 }
 
 func (s *GreenlightSignerService) resolveBinary() (string, error) {
-	configured := s.configuredGlcli()
-	if configured != "" {
-		if p, err := exec.LookPath(configured); err == nil {
-			return p, nil
-		}
-		if _, err := os.Stat(configured); err == nil {
-			return configured, nil
-		}
-	}
-	if p, err := exec.LookPath("glcli"); err == nil {
-		return p, nil
-	}
-	for _, p := range []string{"/root/.cargo/bin/glcli", "/usr/local/bin/glcli"} {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("glcli not found")
+	return greenlight.ResolveGlcli(s.configuredGlcli())
 }
 
 func (s *GreenlightSignerService) configuredGlcli() string {
