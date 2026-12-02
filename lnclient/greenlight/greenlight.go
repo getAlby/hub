@@ -1194,18 +1194,24 @@ func (g *GreenlightService) GetOnchainBalance(ctx context.Context) (*lnclient.On
 		}
 
 		amt := satInt64(utxo.AmountMsat)
-		balances.TotalSat += amt
 
 		if utxo.Reserved {
+			// A reserved output is an input of one of our own unconfirmed
+			// transactions (withdraw, channel funding): its value already
+			// reappears as that transaction's unconfirmed change/self
+			// outputs, or has left the wallet. Counting it in TotalSat
+			// double-counts the wallet until the spend confirms (live
+			// testnet: 14,914 sat wallet shown as 29,971). LDK/BDK report
+			// spent inputs as gone too. It stays visible as ReservedSat.
 			balances.ReservedSat += amt
 			reservedSats += amt
+			continue
 		}
+		balances.TotalSat += amt
 
 		switch utxo.Status {
 		case clngrpc.ListfundsOutputs_CONFIRMED:
-			if !utxo.Reserved {
-				balances.SpendableSat += amt
-			}
+			balances.SpendableSat += amt
 
 		case clngrpc.ListfundsOutputs_UNCONFIRMED:
 			balances.PendingSweepBalancesDetails = append(
