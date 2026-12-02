@@ -199,12 +199,13 @@ func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublis
 
 	// NOTE: no channel-state subscription. The GL node server leaves all six
 	// cln.Node Subscribe* stream RPCs unimplemented (they panic the gl-plugin
-	// process, killing the node), so nwc_channel_ready/closed are not emitted
-	// by this backend. Incoming payments are covered by waitForInvoices (pump)
-	// and streamIncoming (keysends) below.
+	// process, killing the node), so nwc_channel_ready/closed come from the
+	// polling channel monitor (channelmonitor.go). Incoming payments are
+	// covered by waitForInvoices (pump) and streamIncoming (keysends).
 	svc.goBackground(ctx, "invoice pump", svc.waitForInvoices)
 	svc.goBackground(ctx, "incoming stream", svc.streamIncoming)
 	svc.goBackground(ctx, "payment reconciler", svc.runReconciler)
+	svc.goBackground(ctx, "channel monitor", svc.runChannelMonitor)
 
 	// node health watchdog (health.go): detects a wedged/frozen node even
 	// when the node itself stops responding — GetNodeStatus then serves the

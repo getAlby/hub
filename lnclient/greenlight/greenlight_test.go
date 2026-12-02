@@ -317,8 +317,11 @@ func lastpayIndexOrZero(req *clngrpc.WaitanyinvoiceRequest) uint64 {
 }
 
 func (m *mockNode) ListPeerChannels(ctx context.Context, req *clngrpc.ListpeerchannelsRequest) (*clngrpc.ListpeerchannelsResponse, error) {
-	if m.channelsOverride != nil {
-		return m.channelsOverride, nil
+	m.mu.Lock()
+	override := m.channelsOverride
+	m.mu.Unlock()
+	if override != nil {
+		return override, nil
 	}
 	scid := "800000x1x0"
 	state := clngrpc.ChannelState_ChanneldNormal
