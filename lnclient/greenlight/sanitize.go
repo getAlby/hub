@@ -27,6 +27,18 @@ func bip39WordSet() map[string]struct{} {
 	return bip39Set
 }
 
+// sanitizeLogText applies sanitizeGlcliOutput line by line, so long text
+// (a signer log tail up to 1 MiB) is redacted in full instead of being cut
+// at sanitizeGlcliOutput's 4 KiB input cap. Over-long single lines are still
+// capped.
+func sanitizeLogText(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = sanitizeGlcliOutput(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // sanitizeGlcliOutput removes secrets from glcli output before it is logged
 // or returned in an error: lines mentioning a mnemonic, and any run of 12+
 // consecutive BIP39 words anywhere in the text.

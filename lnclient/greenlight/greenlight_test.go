@@ -45,6 +45,7 @@ type mockNode struct {
 	mu            sync.Mutex
 	addrCount     int
 	withdrawCalls int
+	signCalls     int
 	invoices      map[string]*clngrpc.ListinvoicesInvoices // key: payment hash hex
 	preimages     map[string][]byte                        // key: payment hash hex
 	nextPayIndex  uint64
@@ -524,6 +525,9 @@ func (m *mockNode) ListChannels(ctx context.Context, req *clngrpc.ListchannelsRe
 }
 
 func (m *mockNode) SignMessage(ctx context.Context, req *clngrpc.SignmessageRequest) (*clngrpc.SignmessageResponse, error) {
+	m.mu.Lock()
+	m.signCalls++
+	m.mu.Unlock()
 	return &clngrpc.SignmessageResponse{
 		Zbase: "mockzbase0123456789",
 	}, nil

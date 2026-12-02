@@ -1572,7 +1572,7 @@ func readSignerLogTail(dataDir string, maxLen int) ([]byte, error) {
 	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
 		return nil, err
 	}
-	return []byte(sanitizeGlcliOutput(string(buf))), nil
+	return []byte(sanitizeLogText(string(buf))), nil
 }
 
 func (g *GreenlightService) SignMessage(ctx context.Context, message string) (string, error) {
