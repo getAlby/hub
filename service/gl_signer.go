@@ -504,6 +504,11 @@ func (s *GreenlightSignerService) spawn() error {
 		return fmt.Errorf("open signer log: %w", err)
 	}
 	_ = logF.Chmod(0o600)
+	// output of this spawn starts here (the log is appended across runs)
+	var logStart int64
+	if st, err := logF.Stat(); err == nil {
+		logStart = st.Size()
+	}
 	cmd := exec.Command(bin, args...) // #nosec G204 -- resolved glcli path, fixed argv, no shell
 	cmd.Env = greenlight.BuildSignerGlcliEnv(os.Environ(), s.network)
 	cmd.Stdout = logF
@@ -537,8 +542,7 @@ func (s *GreenlightSignerService) spawn() error {
 	logger.Logger.WithFields(logrus.Fields{"pid": pid, "data_dir": s.dataDir, "log": logPath}).Info("glcli signer spawned")
 	select {
 	case <-done:
-		tail, _ := os.ReadFile(logPath)
-		msg := strings.TrimSpace(greenlight.SanitizeOutput(string(tail)))
+		msg := strings.TrimSpace(greenlight.SanitizeLogText(readFrom(logPath, logStart, 64<<10)))
 		if len(msg) > 2000 {
 			msg = msg[len(msg)-2000:]
 		}
@@ -601,4 +605,27 @@ func (s *GreenlightSignerService) killSigner() {
 		<-done
 	}
 	_ = os.Remove(s.pidPath)
+}
+
+// readFrom returns the file's content from offset start, at most the last
+// max bytes of it.
+func readFrom(path string, start, max int64) string {
+	f, err := os.Open(path) // #nosec G304 -- signer data dir
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	if st.Size()-start > max {
+		start = st.Size() - max
+	}
+	if start < 0 || start > st.Size() {
+		start = 0
+	}
+	buf := make([]byte, st.Size()-start)
+	n, _ := f.ReadAt(buf, start)
+	return string(buf[:n])
 }

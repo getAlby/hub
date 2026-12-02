@@ -71,6 +71,9 @@ func sanitizeGlcliOutput(s string) string {
 // SanitizeOutput is the exported form for the hub's signer supervisor.
 func SanitizeOutput(s string) string { return sanitizeGlcliOutput(s) }
 
+// SanitizeLogText redacts multi-line log text in full (no 4 KiB cap).
+func SanitizeLogText(s string) string { return sanitizeLogText(s) }
+
 // reLongHex matches hex blobs longer than any id the hub shows (a txid or
 // hash is 64 chars). CLN embeds raw signed transactions and PSBTs in some
 // errors (live testnet B7: a dust withdraw error carried the full signed
