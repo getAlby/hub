@@ -52,6 +52,23 @@ const (
 )
 
 // parseScid converts "BxTxO" (block x tx x output) to the BOLT 7 uint64.
+
+// hintScid is the channel id to put in a route hint.
+func hintScid(c *clngrpc.ListpeerchannelsChannels) string {
+	if c.ShortChannelId != nil && *c.ShortChannelId != "" {
+		return *c.ShortChannelId
+	}
+	if c.Alias != nil {
+		if c.Alias.Remote != nil && *c.Alias.Remote != "" {
+			return *c.Alias.Remote
+		}
+		if c.Alias.Local != nil {
+			return *c.Alias.Local
+		}
+	}
+	return ""
+}
+
 func parseScid(s string) (uint64, bool) {
 	p := strings.Split(s, "x")
 	if len(p) != 3 {
@@ -85,14 +102,13 @@ func privateChannelHints(channels []*clngrpc.ListpeerchannelsChannels, amountMsa
 		if amountMsat > 0 && recv < amountMsat {
 			continue
 		}
-		// The payer must name the channel the way the peer knows it: the
-		// alias we gave the peer (alias.local), else the real scid.
-		scidStr := ""
-		if c.Alias != nil && c.Alias.Local != nil {
-			scidStr = *c.Alias.Local
-		} else if c.ShortChannelId != nil {
-			scidStr = *c.ShortChannelId
-		}
+		// The scid in the hint is looked up by the forwarding peer, so
+		// it must be an id that peer has in its channel map:
+		// the confirmed short_channel_id first, else the alias the peer
+		// itself assigned (alias.remote). alias.local is what we sent
+		// them; live testnet (B12): SATLOOT returned unknown_next_peer
+		// for it and the payment failed.
+		scidStr := hintScid(c)
 		scid, ok := parseScid(scidStr)
 		if !ok {
 			continue

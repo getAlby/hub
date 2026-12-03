@@ -71,7 +71,7 @@ func TestB12_PrivateChannelInvoiceCarriesRouteHint(t *testing.T) {
 		t.Fatalf("no route hint: %+v", inv.RouteHints)
 	}
 	h := inv.RouteHints[0][0]
-	want, _ := parseScid("16000000x1x2") // the alias we gave the peer, not the real scid
+	want, _ := parseScid("5395494x7x0") // confirmed scid, not alias.local (live: alias.local -> unknown_next_peer)
 	if h.ChannelID != want || h.FeeBaseMSat != 1000 || h.FeeProportionalMillionths != 10 || h.CLTVExpiryDelta != 34 {
 		t.Fatalf("wrong hint %+v", h)
 	}
@@ -167,5 +167,22 @@ func TestB12_ParseScid(t *testing.T) {
 		if _, ok := parseScid(bad); ok {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestB12_HintScidPrefersRealThenRemoteAlias(t *testing.T) {
+	c := privChan(t, validPeer, "5395580x1x0", "4768803x9718166x50952", 40_000_000)
+	if got := hintScid(c); got != "5395580x1x0" {
+		t.Fatalf("confirmed channel: got %s, want real scid", got)
+	}
+	c.ShortChannelId = nil
+	remote := "16000000x2x1"
+	c.Alias.Remote = &remote
+	if got := hintScid(c); got != remote {
+		t.Fatalf("unconfirmed: got %s, want alias.remote (the peer's alias)", got)
+	}
+	c.Alias.Remote = nil
+	if got := hintScid(c); got != "4768803x9718166x50952" {
+		t.Fatalf("fallback to alias.local: got %s", got)
 	}
 }
