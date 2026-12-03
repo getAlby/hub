@@ -22,7 +22,7 @@ No binaries are published. You build from this repo.
 ## Quick start (from a fresh clone)
 ```bash
 git clone https://github.com/welliv/hub && cd hub
-git checkout feat/greenlight-backend && git log -1 --format=%H   # record this commit
+git checkout greenlight-mainnet-clean && git log -1 --format=%H   # record this commit
 git merge-base --is-ancestor 15b9ef0b HEAD && echo includes-trial-fixes
 export ALBYHUB=$(pwd) KIT=$(pwd)/docs/greenlight/mainnet-trial
 # glcli 0.1.3 from Blockstream's repo at the tested commit (crates.io 0.1.1 is too old):
@@ -32,7 +32,7 @@ $KIT/setup.sh --bin-dir ../hub-bin --cert-dir /path/to/your/devcert --dry-run
 ```
 Then read PLAN.md and CHECKLIST.md and start at step 0. If a coding agent helps, start with [../AGENTS.md](../AGENTS.md) and [../START-PROMPT.md](../START-PROMPT.md). Step 1.3 registers the node before any money goes in and settles whether the developer certificate works on mainnet.
 
-Build from the latest `feat/greenlight-backend` commit. Earlier reference commits (the kit was first reviewed against these; `feat/greenlight-backend` contains them plus current getAlby/hub `master`):
+Build from the latest `greenlight-mainnet-clean` commit. Earlier reference commits (the kit was first reviewed against these; `greenlight-mainnet-clean` contains them, merged with getAlby/hub `master` up to 2026-11-23 UTC (it does not include v1.24.9)):
 | Branch | Commit |
 |---|---|
 | trial/mainnet | 15b9ef0b6204bc0e83880084e0d25e41499630fe |
