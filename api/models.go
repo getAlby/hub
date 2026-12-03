@@ -57,6 +57,7 @@ type API interface {
 	Start(startRequest *StartRequest)
 	Setup(ctx context.Context, setupRequest *SetupRequest) error
 	StartGreenlightCertUpload(unlockPassword string, r io.Reader) error
+	StartGreenlightCertFromLocalFile(unlockPassword string) error
 	GetGreenlightCertStatus() GreenlightCertStatus
 	GetNetworkGraph(ctx context.Context, nodeIds []string) (NetworkGraphResponse, error)
 	SyncWallet() error

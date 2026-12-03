@@ -22,6 +22,7 @@ type CertStatus = {
   progress: number;
   message: string;
   error?: string;
+  localCertAvailable?: boolean;
 };
 
 const steps = [
@@ -123,6 +124,34 @@ export function SetupGreenlightCert() {
     }
   }
 
+  async function useLocalCert() {
+    if (!unlockPassword) {
+      toast.error("Unlock password is missing");
+      return;
+    }
+    const form = new FormData();
+    form.set("unlockPassword", unlockPassword);
+    try {
+      setUploading(true);
+      await request("/api/setup/greenlight-cert/local", {
+        method: "POST",
+        body: form,
+      });
+      setStatus({
+        stage: "uploading",
+        progress: 10,
+        message: "Reading certificate from this computer",
+      });
+      setWaiting(true);
+    } catch (error) {
+      toast.error("Could not use the local certificate", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setUploading(false);
+    }
+  }
+
   const ready = status.stage === "ready" && status.progress === 100;
   const failed = status.stage === "failed";
 
@@ -181,6 +210,17 @@ export function SetupGreenlightCert() {
           {uploading ? "Uploading..." : "Upload & verify"}
         </Button>
 
+        {status.localCertAvailable && !ready && (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={!unlockPassword || uploading || waiting}
+            onClick={useLocalCert}
+          >
+            <ShieldCheckIcon className="size-4" />
+            Use certificate found on this computer
+          </Button>
+        )}
         {(waiting || status.stage !== "idle") && (
           <div className="rounded-lg border p-4">
             <div className="mb-2 flex items-center justify-between text-sm">

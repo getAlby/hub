@@ -148,6 +148,7 @@ func (httpSvc *HttpService) RegisterSharedRoutes(e *echo.Echo) {
 	e.POST("/api/setup", httpSvc.setupHandler, setupMiddlewares...)
 	e.POST("/api/setup/verify-code", httpSvc.verifySetupCodeHandler, setupMiddlewares...)
 	e.POST("/api/setup/greenlight-cert", httpSvc.greenlightCertUploadHandler, setupMiddlewares...)
+	e.POST("/api/setup/greenlight-cert/local", httpSvc.greenlightCertLocalHandler, setupMiddlewares...)
 	e.GET("/api/setup/greenlight-cert/status", httpSvc.greenlightCertStatusHandler, httpSvc.requireSetupCode)
 	e.POST("/api/restore", httpSvc.restoreBackupHandler, setupMiddlewares...)
 	e.GET("/logout", httpSvc.logoutHandler)
@@ -1380,6 +1381,17 @@ func (httpSvc *HttpService) greenlightCertUploadHandler(c echo.Context) error {
 	defer file.Close()
 
 	if err := httpSvc.api.StartGreenlightCertUpload(unlockPassword, file); err != nil {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: err.Error()})
+	}
+	return c.NoContent(http.StatusAccepted)
+}
+
+func (httpSvc *HttpService) greenlightCertLocalHandler(c echo.Context) error {
+	unlockPassword := c.FormValue("unlockPassword")
+	if unlockPassword == "" {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "Unlock password is required"})
+	}
+	if err := httpSvc.api.StartGreenlightCertFromLocalFile(unlockPassword); err != nil {
 		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: err.Error()})
 	}
 	return c.NoContent(http.StatusAccepted)

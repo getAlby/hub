@@ -92,6 +92,9 @@ type AppConfig struct {
 	// LSP node id (hex) for the hub's own LSPS2 client flow, which lets the hub
 	// choose the invoice preimage (Greenlight's LspInvoice never reveals it).
 	// Empty = use Greenlight's LspInvoice.
+	// Path on this machine to the Greenlight developer certificate zip, read only
+	// during first-run setup (see docs/greenlight). Deleted after it is stored.
+	GreenlightCertZipPath          string `envconfig:"GREENLIGHT_CERT_ZIP_PATH"`
 	GreenlightLsps2LspNodeId       string `envconfig:"GREENLIGHT_LSPS2_LSP_ID"`
 	GreenlightAutoCloseStuckLockin bool   `envconfig:"GREENLIGHT_AUTO_CLOSE_STUCK_LOCKIN"`
 	// Verified JIT payment-size bounds for the hosted LSP (sats). These are

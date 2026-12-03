@@ -86,3 +86,7 @@ Hosted-side blockers seen on testnet:
    `039e7672537f2c742141dfadfd1b2e9a4871f9c064873347ab0fc0671f73f093f8@172.96.9.5:9735`.
 3. Once the channel is active: pay an invoice, receive, send a keysend, pay through a budgeted NWC
    connection, and close the channel. A synced node is the real test of whether #751 still happens.
+
+## Certificate from a file on the hub machine (no browser file picker)
+
+If the browser cannot open a file chooser (for example a headless box), set `GREENLIGHT_CERT_ZIP_PATH` to the developer-certificate zip on the machine that runs the hub (mode 0600, in a 0700 directory). During first-run setup the certificate step then shows "Use certificate found on this computer". The server reads the file from that configured path only (never from the request), applies the same checks as an upload (`client.crt` and `client-key.pem`, matching key), and stores both encrypted with the unlock password. After they are stored, the file is overwritten with zeros and deleted, and the log says so (never the contents). If validation fails the file is kept. The path is not shown in the UI and the file is never served. Symlinks are ignored.

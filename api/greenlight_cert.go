@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/getAlby/hub/logger"
 )
 
 const (
@@ -23,6 +25,10 @@ type GreenlightCertStatus struct {
 	Progress int    `json:"progress"`
 	Message  string `json:"message"`
 	Error    string `json:"error,omitempty"`
+	// LocalCertAvailable is true when the operator pointed
+	// GREENLIGHT_CERT_ZIP_PATH at an existing file and no certificate is
+	// stored yet. The path itself is never exposed.
+	LocalCertAvailable bool `json:"localCertAvailable,omitempty"`
 }
 
 func (api *api) setGreenlightCertStatus(stage string, progress int, message string, err error) {
@@ -40,6 +46,31 @@ func (api *api) setGreenlightCertStatus(stage string, progress int, message stri
 }
 
 func (api *api) GetGreenlightCertStatus() GreenlightCertStatus {
+	status := api.greenlightCertStatusBase()
+	if status.Stage != "ready" && api.localGreenlightCertPath() != "" {
+		status.LocalCertAvailable = true
+	}
+	return status
+}
+
+// localGreenlightCertPath returns the operator-configured zip path only when
+// it names an existing regular file (not a symlink) and setup is not done.
+func (api *api) localGreenlightCertPath() string {
+	path := strings.TrimSpace(api.cfg.GetEnv().GreenlightCertZipPath)
+	if path == "" {
+		return ""
+	}
+	if done, err := api.cfg.SetupCompleted(); err != nil || done {
+		return ""
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return ""
+	}
+	return path
+}
+
+func (api *api) greenlightCertStatusBase() GreenlightCertStatus {
 	api.greenlightCertStatusMu.Lock()
 	status := api.greenlightCertStatus
 	api.greenlightCertStatusMu.Unlock()
@@ -58,6 +89,44 @@ func (api *api) GetGreenlightCertStatus() GreenlightCertStatus {
 // validates it in the background, and stores both PEMs encrypted with the
 // unlock password. Progress is exposed through GetGreenlightCertStatus.
 func (api *api) StartGreenlightCertUpload(unlockPassword string, r io.Reader) error {
+	return api.startGreenlightCertUpload(unlockPassword, r, nil)
+}
+
+// StartGreenlightCertFromLocalFile reads the zip from the operator-configured
+// GREENLIGHT_CERT_ZIP_PATH (never from the request) and runs the same
+// validation and encrypted storage as an upload. Once the certificate is
+// stored encrypted in the config, the source file is overwritten and removed.
+func (api *api) StartGreenlightCertFromLocalFile(unlockPassword string) error {
+	path := api.localGreenlightCertPath()
+	if path == "" {
+		return errors.New("no certificate file is configured on this machine")
+	}
+	f, err := os.Open(path) // #nosec G304 -- operator-set env path, not request input
+	if err != nil {
+		return errors.New("could not open the configured certificate file")
+	}
+	defer f.Close()
+	return api.startGreenlightCertUpload(unlockPassword, f, func() { shredLocalCertFile(path) })
+}
+
+// shredLocalCertFile overwrites the file with zeros and deletes it. It logs
+// the outcome only, never the contents.
+func shredLocalCertFile(path string) {
+	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			_, _ = f.Write(make([]byte, st.Size()))
+			_ = f.Sync()
+			_ = f.Close()
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		logger.Logger.WithError(err).Warn("greenlight: could not delete the local certificate file; remove it manually")
+		return
+	}
+	logger.Logger.Info("greenlight: local certificate file overwritten and deleted after it was stored encrypted")
+}
+
+func (api *api) startGreenlightCertUpload(unlockPassword string, r io.Reader, onStored func()) error {
 	api.greenlightCertUploadMu.Lock()
 	defer api.greenlightCertUploadMu.Unlock()
 
@@ -118,6 +187,9 @@ func (api *api) StartGreenlightCertUpload(unlockPassword string, r io.Reader) er
 			return
 		}
 		api.setGreenlightCertStatus("ready", 100, "Certificate ready", nil)
+		if onStored != nil {
+			onStored()
+		}
 	}()
 
 	return nil
