@@ -86,6 +86,10 @@ type AppConfig struct {
 	// Maximum LSPS2 opening fee as a percentage of the invoice amount.
 	// 0 = default (25%). 100 = only "fee below the amount".
 	GreenlightJitMaxFeePercent uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_PERCENT"`
+	// Opt in to a cooperative close of an outbound channel that is stuck in
+	// lock-in (funding deep enough, hosted node never locked it in). Off by
+	// default: the operator reopens afterwards.
+	GreenlightAutoCloseStuckLockin bool `envconfig:"GREENLIGHT_AUTO_CLOSE_STUCK_LOCKIN"`
 	// Verified JIT payment-size bounds for the hosted LSP (sats). These are
 	// explicit because Greenlight's LspInvoice RPC does not expose a fee menu.
 	// 0 = unknown / do not display or enforce in the UI.

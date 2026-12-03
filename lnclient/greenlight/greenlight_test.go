@@ -40,6 +40,7 @@ func TestMain(m *testing.M) {
 // backed by in-memory state. Only the RPCs the backend actually calls are
 // implemented; everything else falls through to UnimplementedNodeServer.
 type mockNode struct {
+	closeIDs []string
 	clngrpc.UnimplementedNodeServer
 
 	invoiceCalls  int
@@ -473,6 +474,9 @@ func (m *mockNode) FundChannel(ctx context.Context, req *clngrpc.FundchannelRequ
 }
 
 func (m *mockNode) Close(ctx context.Context, req *clngrpc.CloseRequest) (*clngrpc.CloseResponse, error) {
+	m.mu.Lock()
+	m.closeIDs = append(m.closeIDs, req.Id)
+	m.mu.Unlock()
 	return &clngrpc.CloseResponse{}, nil
 }
 

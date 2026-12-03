@@ -60,3 +60,39 @@ func TestB1_NormalOpeningNotFlagged(t *testing.T) {
 		t.Fatalf("normal opening alerted")
 	}
 }
+
+func TestB1_AutoCloseStuckLockinIsOptInAndOnce(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		node := newMockNode()
+		node.channelsOverride = &clngrpc.ListpeerchannelsResponse{Channels: []*clngrpc.ListpeerchannelsChannels{lockinChan("839989x7x0")}}
+		svc, cleanup := newTestService(t, node)
+		svc.config.AutoCloseStuckLockin = on
+		svc.eventPublisher = &capturePublisher{}
+		st, _ := svc.loadChannelState()
+		for i := 0; i < 3; i++ {
+			_ = svc.channelMonitorTick(context.Background(), st, i == 0)
+		}
+		want := 0
+		if on {
+			want = 1 // exactly one attempt, never repeated
+		}
+		if len(node.closeIDs) != want {
+			t.Fatalf("auto-close=%v: %d close calls, want %d", on, len(node.closeIDs), want)
+		}
+		cleanup()
+	}
+}
+
+func TestB1_AutoCloseSkipsNormalOpening(t *testing.T) {
+	node := newMockNode()
+	node.channelsOverride = &clngrpc.ListpeerchannelsResponse{Channels: []*clngrpc.ListpeerchannelsChannels{lockinChan("839997x7x0")}}
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	svc.config.AutoCloseStuckLockin = true
+	svc.eventPublisher = &capturePublisher{}
+	st, _ := svc.loadChannelState()
+	_ = svc.channelMonitorTick(context.Background(), st, false)
+	if len(node.closeIDs) != 0 {
+		t.Fatal("closed a channel that is only 4 blocks deep")
+	}
+}

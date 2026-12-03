@@ -38,6 +38,7 @@ type channelRecord struct {
 	ReadySent  bool   `json:"ready_sent,omitempty"`
 	ClosedSent bool   `json:"closed_sent,omitempty"`
 	StuckSent  bool   `json:"stuck_sent,omitempty"`
+	AutoClosed bool   `json:"auto_closed,omitempty"`
 	Capacity   uint64 `json:"capacity,omitempty"`
 	IsOutbound bool   `json:"is_outbound,omitempty"`
 	Public     bool   `json:"public,omitempty"`
@@ -165,6 +166,11 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 				g.publishLockinStuck(rec, key, confs, required)
 			}
 		}
+		if rec.StuckSent && !rec.AutoClosed && g.config.AutoCloseStuckLockin && isAwaitingLockin(c.State) && rec.IsOutbound && len(c.Htlcs) == 0 {
+			rec.AutoClosed = true // one attempt; a failure is logged and left to the operator
+			changed = true
+			g.autoCloseStuckLockin(rctx, c, key)
+		}
 
 		switch {
 		case c.State == clngrpc.ChannelState_ChanneldNormal && !rec.ReadySent:
@@ -263,7 +269,8 @@ func lockinStuck(state clngrpc.ChannelState, confirmations, required uint32) boo
 
 func lockinStuckMessage(confirmations, required uint32) string {
 	return fmt.Sprintf("Funding transaction is %d blocks deep (%d required) but the hosted Greenlight node has not locked the channel in. "+
-		"The funds are safe on-chain; this needs Greenlight support (the node is not tracking the funding depth).", confirmations, required)
+		"The funds are safe on-chain. Recovery: close the channel cooperatively (this works from this state and returns the funds minus the closing fee) and open it again; "+
+		"if it recurs, report it to Greenlight (the node lost the funding-depth watch).", confirmations, required)
 }
 
 // channelLockinStuck computes depth from the scid block and the node tip.
@@ -318,4 +325,16 @@ func (g *GreenlightService) publishLockinStuck(rec *channelRecord, channelID str
 			"node_type":            config.GreenlightBackendType,
 		},
 	})
+}
+
+// autoCloseStuckLockin is the opt-in recovery for B1. A cooperative close of a
+// channel that was never locked in moves only our own funding output back to
+// the wallet (no HTLCs, no state to lose); the live testnet close took 2 s.
+func (g *GreenlightService) autoCloseStuckLockin(ctx context.Context, c *clngrpc.ListpeerchannelsChannels, channelID string) {
+	log := logger.Logger.WithFields(logrus.Fields{"channel_id": channelID, "counterparty_node_id": hex.EncodeToString(c.PeerId)})
+	if _, err := g.client.Close(ctx, &clngrpc.CloseRequest{Id: channelID}); err != nil {
+		log.WithError(sanitizeNodeError(err)).Error("greenlight: automatic cooperative close of a stuck channel failed; close it manually")
+		return
+	}
+	log.Warn("greenlight: stuck channel closed cooperatively (GREENLIGHT_AUTO_CLOSE_STUCK_LOCKIN); reopen it")
 }

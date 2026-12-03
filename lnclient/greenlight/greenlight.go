@@ -63,6 +63,10 @@ type Config struct {
 	// JitMaxFeePercent caps the opening fee as a share of the amount
 	// (0 = defaultJitMaxFeePercent).
 	JitMaxFeePercent uint64
+
+	// AutoCloseStuckLockin cooperatively closes an outbound channel that
+	// the hosted node never locked in (see channelmonitor.go). Default off.
+	AutoCloseStuckLockin bool
 	// JitMinPaymentSizeMsat and JitMaxPaymentSizeMsat are the verified
 	// payment-size bounds for the hosted LSP. 0 means unknown; no value is
 	// reported to /api/jit-channels-info and the UI does not constrain input.
