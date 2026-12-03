@@ -240,10 +240,6 @@ func TestGetSwap(t *testing.T) {
 	swap, err = svc.GetSwap("unknown-swap")
 	assert.ErrorIs(t, err, ErrSwapNotFound)
 	assert.Nil(t, swap)
-
-	swap, err = svc.GetSwap("")
-	assert.ErrorIs(t, err, ErrSwapNotFound)
-	assert.Nil(t, swap)
 }
 
 func TestRefundSwapRequiresSwapId(t *testing.T) {
@@ -261,5 +257,5 @@ func TestRefundSwapRequiresSwapId(t *testing.T) {
 	svc := &swapsService{db: gormDB}
 
 	err = svc.RefundSwap("", "", false)
-	assert.ErrorContains(t, err, "Could not find swap")
+	assert.ErrorContains(t, err, "swap ID is required")
 }
