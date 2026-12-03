@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/getAlby/go-nostr"
+	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/logger"
 	"github.com/getAlby/hub/nip47/models"
 	"github.com/sirupsen/logrus"
@@ -19,6 +20,21 @@ func (controller *nip47Controller) HandleCancelHoldInvoiceEvent(ctx context.Cont
 	decodeErrResp := decodeRequest(nip47Request, cancelHoldInvoiceParams)
 	if decodeErrResp != nil {
 		publishResponse(decodeErrResp, nostr.Tags{})
+		return
+	}
+
+	if cancelHoldInvoiceParams.PaymentHash == "" {
+		logger.Logger.WithFields(logrus.Fields{
+			"requestEventId": requestEventId,
+			"appId":          appId,
+		}).Error("Payment hash is missing for cancel_hold_invoice")
+		publishResponse(&models.Response{
+			ResultType: nip47Request.Method,
+			Error: &models.Error{
+				Code:    constants.ERROR_BAD_REQUEST,
+				Message: "payment_hash is required for cancel_hold_invoice",
+			},
+		}, nostr.Tags{})
 		return
 	}
 

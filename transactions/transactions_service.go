@@ -1417,14 +1417,20 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 }
 
 func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHash string, lnClient lnclient.LNClient, appId uint) error {
+	if paymentHash == "" {
+		return errors.New("payment hash is required")
+	}
 
 	var dbTransaction db.Transaction
-	result := svc.db.Limit(1).Find(&dbTransaction, &db.Transaction{
-		Type:        constants.TRANSACTION_TYPE_INCOMING,
-		State:       constants.TRANSACTION_STATE_ACCEPTED,
-		PaymentHash: paymentHash,
-		AppId:       &appId,
-	})
+	// explicit conditions, as a struct filter would skip an empty payment hash
+	result := svc.db.Limit(1).
+		Where("type = ? AND state = ? AND payment_hash = ? AND app_id = ?", constants.TRANSACTION_TYPE_INCOMING, constants.TRANSACTION_STATE_ACCEPTED, paymentHash, appId).
+		Find(&dbTransaction)
+
+	if result.Error != nil {
+		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to query hold invoice")
+		return errors.New("failed to look up hold invoice")
+	}
 
 	if result.RowsAffected == 0 {
 		logger.Logger.WithField("payment_hash", paymentHash).Error("Failed to find accepted hold invoice")
