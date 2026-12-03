@@ -292,7 +292,8 @@ func (s *GreenlightSignerService) reapOrphan(glcliPath string) error {
 	}
 	for _, proc := range processes {
 		if !matchesExecutable(proc.pid, proc.args, glcliPath) {
-			return fmt.Errorf("orphan signer pid %d does not match configured glcli %s", proc.pid, glcliPath)
+			exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", proc.pid))
+			return fmt.Errorf("orphan signer pid %d does not match configured glcli %s (exe %q, argv0 %q)", proc.pid, glcliPath, exe, firstArg(proc.args))
 		}
 	}
 	for _, proc := range processes {
@@ -628,4 +629,11 @@ func readFrom(path string, start, max int64) string {
 	buf := make([]byte, st.Size()-start)
 	n, _ := f.ReadAt(buf, start)
 	return string(buf[:n])
+}
+
+func firstArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
 }
