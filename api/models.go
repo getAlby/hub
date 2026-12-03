@@ -205,6 +205,7 @@ type GetAutoSwapConfigResponse struct {
 	SwapAmount          uint64 `json:"swapAmount"` // deprecated
 	SwapAmountSat       uint64 `json:"swapAmountSat"`
 	Destination         string `json:"destination"`
+	DestinationType     string `json:"destinationType"`
 }
 
 type SwapInfoResponse struct {
@@ -238,6 +239,7 @@ type Swap struct {
 	RefundAddress      string `json:"refundAddress"`
 	LockupAddress      string `json:"lockupAddress"`
 	LockupTxId         string `json:"lockupTxId"`
+	DepositTxId        string `json:"depositTxId"`
 	ClaimTxId          string `json:"claimTxId"`
 	AutoSwap           bool   `json:"autoSwap"`
 	BoltzPubkey        string `json:"boltzPubkey"`
@@ -315,10 +317,10 @@ type InfoResponseRelay struct {
 type InfoResponse struct {
 	BackendType                 string              `json:"backendType"`
 	SetupCompleted              bool                `json:"setupCompleted"`
+	SetupCodeRequired           bool                `json:"setupCodeRequired"`
 	OAuthRedirect               bool                `json:"oauthRedirect"`
 	Running                     bool                `json:"running"`
 	Unlocked                    bool                `json:"unlocked"`
-	AlbyAuthUrl                 string              `json:"albyAuthUrl"`
 	NextBackupReminder          string              `json:"nextBackupReminder"`
 	AlbyUserIdentifier          string              `json:"albyUserIdentifier"`
 	AlbyAccountConnected        bool                `json:"albyAccountConnected"`

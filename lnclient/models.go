@@ -40,6 +40,7 @@ type Transaction struct {
 	SettledAt       *int64
 	Metadata        Metadata
 	SettleDeadline  *uint32 // block number for accepted hold invoices
+	IsKeysend       bool
 }
 
 type OnchainTransaction struct {
@@ -79,6 +80,9 @@ type LNClient interface {
 	DisconnectPeer(ctx context.Context, peerId string) error
 	MakeOffer(ctx context.Context, description string) (string, error)
 	GetNewOnchainAddress(ctx context.Context) (string, error)
+	// GetUnusedOnchainAddress returns an address of the wallet that has not
+	// received a payment yet, as far as the wallet knows.
+	GetUnusedOnchainAddress(ctx context.Context) (string, error)
 	ResetRouter(key string) error
 	GetOnchainBalance(ctx context.Context) (*OnchainBalanceResponse, error)
 	GetBalances(ctx context.Context, includeInactiveChannels bool) (*BalancesResponse, error)
@@ -254,11 +258,6 @@ func NewCustomNodeCommandResponseEmpty() *CustomNodeCommandResponse {
 }
 
 var ErrUnknownCustomNodeCommand = errors.New("unknown custom node command")
-
-// ErrOnchainBroadcastUnverified is returned when an on-chain transaction was
-// handed to the backend for broadcast but could not be verified afterwards, so
-// the funds may still have been sent.
-var ErrOnchainBroadcastUnverified = errors.New("ran out of attempts to fetch broadcasted transaction")
 
 // default invoice expiry in seconds (1 day)
 const DEFAULT_INVOICE_EXPIRY = 86400

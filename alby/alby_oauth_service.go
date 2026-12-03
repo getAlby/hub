@@ -3,6 +3,8 @@ package alby
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,8 +101,8 @@ func (svc *albyOAuthService) RemoveOAuthAccessToken() error {
 	return err
 }
 
-func (svc *albyOAuthService) CallbackHandler(ctx context.Context, code string) error {
-	token, err := svc.oauthConf.Exchange(ctx, code)
+func (svc *albyOAuthService) CallbackHandler(ctx context.Context, code string, verifier string) error {
+	token, err := svc.oauthConf.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to exchange token")
 		return err
@@ -517,8 +519,18 @@ func (svc *albyOAuthService) GetMe(ctx context.Context) (*AlbyMe, error) {
 	return me, nil
 }
 
-func (svc *albyOAuthService) GetAuthUrl() string {
-	return svc.oauthConf.AuthCodeURL("unused")
+func (svc *albyOAuthService) GetAuthUrl(state string, verifier string) string {
+	return svc.oauthConf.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
+}
+
+const OAuthStateBytes = 32
+
+func GenerateOAuthState() (string, error) {
+	stateBytes := make([]byte, OAuthStateBytes)
+	if _, err := rand.Read(stateBytes); err != nil {
+		return "", fmt.Errorf("failed to read random bytes: %w", err)
+	}
+	return hex.EncodeToString(stateBytes), nil
 }
 
 func (svc *albyOAuthService) UnlinkAccount(ctx context.Context) error {
@@ -576,11 +588,24 @@ func (svc *albyOAuthService) LinkAccount(ctx context.Context, lnClient lnclient.
 		return err
 	}
 
-	scopes, err := permissions.RequestMethodsToScopes(lnClient.GetSupportedNIP47Methods())
+	supportedScopes, err := permissions.RequestMethodsToScopes(lnClient.GetSupportedNIP47Methods())
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to get scopes from LNClient request methods")
 		return err
 	}
+	// only grant the scopes the Alby account uses, where the LNClient supports them
+	albyAccountScopes := []string{
+		constants.PAY_INVOICE_SCOPE,
+		constants.GET_BALANCE_SCOPE,
+		constants.GET_INFO_SCOPE,
+		constants.MAKE_INVOICE_SCOPE,
+		constants.LOOKUP_INVOICE_SCOPE,
+		constants.LIST_TRANSACTIONS_SCOPE,
+		constants.SIGN_MESSAGE_SCOPE,
+	}
+	scopes := slices.DeleteFunc(albyAccountScopes, func(scope string) bool {
+		return !slices.Contains(supportedScopes, scope)
+	})
 	notificationTypes := lnClient.GetSupportedNIP47NotificationTypes()
 	if len(notificationTypes) > 0 {
 		scopes = append(scopes, constants.NOTIFICATIONS_SCOPE)

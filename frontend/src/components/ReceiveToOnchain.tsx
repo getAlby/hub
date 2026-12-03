@@ -24,6 +24,7 @@ import {
 } from "src/components/ui/card";
 import { ExternalLinkButton } from "src/components/ui/custom/external-link-button";
 import { LinkButton } from "src/components/ui/custom/link-button";
+import { LoadingButton } from "src/components/ui/custom/loading-button";
 import { Separator } from "src/components/ui/separator";
 import { useInfo } from "src/hooks/useInfo";
 import { useMempoolApi } from "src/hooks/useMempoolApi";
@@ -32,9 +33,38 @@ import { copyToClipboard } from "src/lib/clipboard";
 import { MempoolUtxo } from "src/types";
 
 export function ReceiveToOnchain() {
-  const { data: onchainAddress, getNewAddress } = useOnchainAddress();
+  const {
+    data: onchainAddress,
+    getNewAddress,
+    loadingAddress,
+  } = useOnchainAddress();
+
+  if (!onchainAddress) {
+    return <Loading />;
+  }
+
+  // keyed by address so a new address always starts on the QR screen
+  return (
+    <ReceiveToOnchainAddress
+      key={onchainAddress}
+      onchainAddress={onchainAddress}
+      getNewAddress={getNewAddress}
+      loadingAddress={loadingAddress}
+    />
+  );
+}
+
+function ReceiveToOnchainAddress({
+  onchainAddress,
+  getNewAddress,
+  loadingAddress,
+}: {
+  onchainAddress: string;
+  getNewAddress: () => void;
+  loadingAddress: boolean;
+}) {
   const { data: mempoolAddressUtxos } = useMempoolApi<MempoolUtxo[]>(
-    onchainAddress ? `/address/${onchainAddress}/utxo` : undefined,
+    `/address/${onchainAddress}/utxo`,
     3000
   );
 
@@ -50,14 +80,6 @@ export function ReceiveToOnchain() {
       startTimeRef.current = Math.floor(Date.now() / 1000);
     }
   }, []);
-
-  const receiveAnother = async () => {
-    setTxId("");
-    setConfirmedAmountSat(null);
-    setPendingAmountSat(null);
-    startTimeRef.current = Math.floor(Date.now() / 1000);
-    await getNewAddress();
-  };
 
   useEffect(() => {
     if (
@@ -98,20 +120,21 @@ export function ReceiveToOnchain() {
     }
   }, [mempoolAddressUtxos, txId]);
 
-  if (!onchainAddress) {
-    return <Loading />;
-  }
-
   return (
     <>
       {confirmedAmountSat ? (
         <DepositSuccess
           amountSat={confirmedAmountSat}
           txId={txId}
-          onReceiveAnother={receiveAnother}
+          onReceiveAnother={getNewAddress}
         />
       ) : txId ? (
-        <DepositPending amountSat={pendingAmountSat} txId={txId} />
+        <DepositPending
+          amountSat={pendingAmountSat}
+          txId={txId}
+          onGetAnotherAddress={getNewAddress}
+          loadingAddress={loadingAddress}
+        />
       ) : (
         <Card>
           <CardContent className="flex flex-col items-center gap-6">
@@ -165,9 +188,13 @@ export function ReceiveToOnchain() {
 function DepositPending({
   amountSat,
   txId,
+  onGetAnotherAddress,
+  loadingAddress,
 }: {
   amountSat: number | null;
   txId: string;
+  onGetAnotherAddress: () => void;
+  loadingAddress: boolean;
 }) {
   const { data: info } = useInfo();
 
@@ -198,6 +225,16 @@ function DepositPending({
           <ExternalLinkIcon className="size-4" />
           View on Mempool
         </ExternalLinkButton>
+        <LoadingButton
+          type="button"
+          variant="outline"
+          className="w-full"
+          onClick={onGetAnotherAddress}
+          loading={loadingAddress}
+        >
+          {!loadingAddress && <RefreshCwIcon className="size-4" />}
+          Get Another Address
+        </LoadingButton>
       </CardFooter>
     </Card>
   );

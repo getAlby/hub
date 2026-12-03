@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -214,36 +213,33 @@ func NewLDKService(ctx context.Context, cfg config.Config, eventPublisher events
 	}
 
 	var chainSource string
-	if cfg.GetEnv().LDKBitcoindRpcHost != "" {
+	if cfg.GetEnv().BitcoindRpcHost != "" {
 		logger.Logger.WithFields(logrus.Fields{
-			"rpc_host": cfg.GetEnv().LDKBitcoindRpcHost,
-			"rpc_port": cfg.GetEnv().LDKBitcoindRpcPort,
+			"rpc_host": cfg.GetEnv().BitcoindRpcHost,
+			"rpc_port": cfg.GetEnv().BitcoindRpcPort,
 		}).Info("Using LDK node bitcoin RPC chain source")
-		port, err := strconv.ParseUint(cfg.GetEnv().LDKBitcoindRpcPort, 10, 16)
+		port, err := strconv.ParseUint(cfg.GetEnv().BitcoindRpcPort, 10, 16)
 		if err != nil {
 			return nil, err
 		}
-		builder.SetChainSourceBitcoindRpc(cfg.GetEnv().LDKBitcoindRpcHost, uint16(port), cfg.GetEnv().LDKBitcoindRpcUser, cfg.GetEnv().LDKBitcoindRpcPassword)
-		// bitcoind has no address index, so address lookups still need an esplora or electrum server
-		logger.Logger.WithFields(logrus.Fields{
-			"esplora_url":  cfg.GetEnv().LDKEsploraServer,
-			"electrum_url": cfg.GetEnv().LDKElectrumServer,
-		}).Warn("Bitcoind chain source does not support address lookups, using alternate server for address lookups. Set LDK_ESPLORA_SERVER or LDK_ELECTRUM_SERVER to use your own")
+		builder.SetChainSourceBitcoindRpc(cfg.GetEnv().BitcoindRpcHost, uint16(port), cfg.GetEnv().BitcoindRpcUser, cfg.GetEnv().BitcoindRpcPassword)
+		// bitcoind has no address index, and lookups are never sent to another server
+		logger.Logger.Warn("Bitcoind chain source does not support address lookups: auto swap to an xpub is not available")
 		chainSource = "bitcoind"
-	} else if cfg.GetEnv().LDKEsploraServer != "" {
+	} else if cfg.GetEnv().EsploraServer != "" {
 		logger.Logger.WithFields(logrus.Fields{
-			"esplora_url": cfg.GetEnv().LDKEsploraServer,
+			"esplora_url": cfg.GetEnv().EsploraServer,
 		}).Info("Using LDK node esplora chain source")
-		builder.SetChainSourceEsplora(cfg.GetEnv().LDKEsploraServer, &ldk_node.EsploraSyncConfig{
+		builder.SetChainSourceEsplora(cfg.GetEnv().EsploraServer, &ldk_node.EsploraSyncConfig{
 			// turn off background sync - we manage syncs ourselves
 			BackgroundSyncConfig: nil,
 		})
 		chainSource = "esplora"
 	} else {
 		logger.Logger.WithFields(logrus.Fields{
-			"electrum_url": cfg.GetEnv().LDKElectrumServer,
+			"electrum_url": cfg.GetEnv().ElectrumServer,
 		}).Info("Using LDK node electrum chain source")
-		builder.SetChainSourceElectrum(cfg.GetEnv().LDKElectrumServer, &ldk_node.ElectrumSyncConfig{
+		builder.SetChainSourceElectrum(cfg.GetEnv().ElectrumServer, &ldk_node.ElectrumSyncConfig{
 			// turn off background sync - we manage syncs ourselves
 			BackgroundSyncConfig: nil,
 		})
@@ -1304,6 +1300,19 @@ func (ls *LDKService) GetNewOnchainAddress(ctx context.Context) (string, error) 
 	return address, nil
 }
 
+func (ls *LDKService) GetUnusedOnchainAddress(ctx context.Context) (string, error) {
+	// the wallet only learns about a payment when it syncs, so sync soon in
+	// case the current address was just paid
+	ls.UpdateLastWalletSyncRequest()
+
+	address, err := ls.node.OnchainPayment().NextUnusedAddress()
+	if err != nil {
+		logger.Logger.WithError(err).Error("NextUnusedAddress failed")
+		return "", err
+	}
+	return address, nil
+}
+
 func (ls *LDKService) GetOnchainBalance(ctx context.Context) (*lnclient.OnchainBalanceResponse, error) {
 	nodeStatus := ls.node.Status()
 	channels := ls.node.ListChannels()
@@ -1438,50 +1447,10 @@ func (ls *LDKService) RedeemOnchainFunds(ctx context.Context, toAddress string, 
 	ls.redeemedOnchainFundsWithinThisSync = true
 	ls.lastWalletSyncRequest = time.Now()
 
-	// FIXME: remove once LDK-node returns an error if it can't broadcast the transaction
-
-	tryCheckTransactionWasBroadcasted := func() error {
-		url := ls.cfg.GetEnv().MempoolApi + "/tx/" + txId
-
-		client := http.Client{
-			Timeout: time.Second * 10,
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			logger.Logger.WithError(err).WithFields(logrus.Fields{
-				"url": url,
-			}).Error("Failed to create http request")
-			return err
-		}
-
-		res, err := client.Do(req)
-		if err != nil {
-			logger.Logger.WithError(err).WithFields(logrus.Fields{
-				"url": url,
-			}).Error("Failed to send request")
-			return err
-		}
-
-		if res.StatusCode >= 300 {
-			// transaction not found
-			return errors.New("unexpected status code")
-		}
-
-		return nil
-	}
-
-	for attempt := 1; attempt < 30; attempt++ {
-		err := tryCheckTransactionWasBroadcasted()
-		if err != nil {
-			logger.Logger.WithError(err).WithField("attempt", attempt).Error("Failed to fetch broadcasted transaction")
-			time.Sleep(1 * time.Second)
-			continue
-		}
-
-		return txId, nil
-	}
-	return "", lnclient.ErrOnchainBroadcastUnverified
+	// the transaction is broadcast in the background by LDK-node, which does
+	// not report whether the broadcast succeeded. Return the transaction ID so
+	// the caller can track it rather than verifying it with a third party.
+	return txId, nil
 }
 
 func (ls *LDKService) ResetRouter(key string) error {
@@ -1644,6 +1613,7 @@ func (ls *LDKService) ldkPaymentToTransaction(payment *ldk_node.PaymentDetails) 
 		DescriptionHash: descriptionHash,
 		ExpiresAt:       expiresAt,
 		Metadata:        metadata,
+		IsKeysend:       isSpontaneousPaymentKind,
 	}, nil
 }
 
@@ -2760,16 +2730,16 @@ func (ls *LDKService) ConsumeEvent(ctx context.Context, event *events.Event, glo
 }
 
 func (ls *LDKService) GetChainDataSource() (string, string) {
-	if endpoint := ls.cfg.GetEnv().LDKBitcoindRpcHost; endpoint != "" {
-		rpcPort := ls.cfg.GetEnv().LDKBitcoindRpcPort
+	if endpoint := ls.cfg.GetEnv().BitcoindRpcHost; endpoint != "" {
+		rpcPort := ls.cfg.GetEnv().BitcoindRpcPort
 		return "bitcoind", sanitizeChainEndpoint(endpoint, rpcPort)
 	}
-	if endpoint := ls.cfg.GetEnv().LDKEsploraServer; endpoint != "" {
+	if endpoint := ls.cfg.GetEnv().EsploraServer; endpoint != "" {
 		return "esplora", sanitizeChainEndpoint(endpoint, "")
 	}
 
 	// Fallback to Electrum
-	endpoint := ls.cfg.GetEnv().LDKElectrumServer
+	endpoint := ls.cfg.GetEnv().ElectrumServer
 	return "electrum", sanitizeChainEndpoint(endpoint, "")
 }
 

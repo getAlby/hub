@@ -163,10 +163,31 @@ The following configuration options can be set as environment variables or in a 
 - `PORT`: The port on which the app should listen on (default: 8080)
 - `WORK_DIR`: Directory to store NWC data files. Default: $XDG_DATA_HOME/albyhub
 - `LOG_LEVEL`: Log level for the main application. Higher is more verbose. Default: 4 (info)
+- `SETUP_CODE`: Require this code to set up Alby Hub. Open Alby Hub with `?c=<code>` appended to the URL, or enter the code when prompted.
 - `AUTO_UNLOCK_PASSWORD`: Provide unlock password to auto-unlock Alby Hub on startup (e.g. after a machine restart). Unlock password still be required to access the interface.
 - `BOLTZ_API`: A Boltz-compatible API which provides swaps functionality. If not set, the swap provider is chosen by Alby (mainnet only; swaps are disabled on other networks)
 - `NETWORK`: On-chain network used for the node. Default: "bitcoin"
 - `REBALANCE_SERVICE_URL`: service url for rebalancing existing channels.
+
+### Chain source
+
+The chain source is used by the LDK backend to sync, and with every backend to look up on-chain transactions and addresses for swaps. Lookups are never sent to a server other than the configured one.
+
+- `ELECTRUM_SERVER`: By default the optimized Alby electrum server is used. You can configure your own electrum server (e.g. `127.0.0.1:50001` for a self-hosted server, or `ssl://host:50002` for a server using SSL).
+- `ESPLORA_SERVER`: Use an esplora server as the chain source instead of electrum (note: the public blockstream one is slow and can cause onchain syncing and issues with opening channels)
+- `BITCOIND_RPC_HOST`, `BITCOIND_RPC_PORT`, `BITCOIND_RPC_USER`, `BITCOIND_RPC_PASSWORD`: Use your own bitcoind as the chain source instead of electrum or esplora, e.g.
+  - `BITCOIND_RPC_HOST=127.0.0.1`
+  - `BITCOIND_RPC_PORT=8332`
+  - `BITCOIND_RPC_USER=yourusername`
+  - `BITCOIND_RPC_PASSWORD=yourpassword`
+
+Bitcoind does not need `-txindex`: transactions are looked up in the mempool and the last 288 blocks. Bitcoind has no address index, so auto swap to an xpub is not available.
+
+Wait until bitcoind has finished its initial sync before starting Alby Hub. If a hub with channels is started while bitcoind is still syncing, the channels can be force-closed.
+
+If you import a seed, on-chain funds received before the import are not found: with bitcoind the on-chain wallet starts at the current block and does not scan older ones.
+
+With the LDK backend, a full (non-pruned) bitcoind is required for now. With a pruned bitcoind, the LDK node cannot verify lightning gossip and will not be able to find routes for outgoing payments.
 
 ### Boltz Regtest Setup
 
@@ -175,12 +196,12 @@ There is a boltz regtest fork with mempool service and alby-specific instruction
 Make sure to update your RPC password below (`docker exec boltz-bitcoind cat /app/bitcoin/regtest/.cookie | cut -d: -f2`), and change your work directory each time you restart boltz (it is ephemeral):
 
     WORK_DIR=.data/boltz-regtest-1
-    LDK_BITCOIND_RPC_HOST="127.0.0.1"
-    LDK_BITCOIND_RPC_PORT="18443"
-    LDK_BITCOIND_RPC_USER="__cookie__"
-    LDK_BITCOIND_RPC_PASSWORD="f7460d81974b000b63e46c0e880243cf28bbaf93938b6e38494628f1f1700f23"
+    BITCOIND_RPC_HOST="127.0.0.1"
+    BITCOIND_RPC_PORT="18443"
+    BITCOIND_RPC_USER="__cookie__"
+    BITCOIND_RPC_PASSWORD="f7460d81974b000b63e46c0e880243cf28bbaf93938b6e38494628f1f1700f23"
     # or use esplora
-    #LDK_ESPLORA_SERVER=http://localhost:4002/api
+    #ESPLORA_SERVER=http://localhost:4002/api
     NETWORK="regtest"
     LDK_LISTENING_ADDRESSES="0.0.0.0:19735"
     BOLTZ_API=http://localhost:9001
@@ -253,9 +274,7 @@ _To configure via env, the following parameters must be provided:_
 
 ### LDK Backend parameters
 
-- `LDK_ELECTRUM_SERVER`: By default the optimized Alby electrum server is used. You can configure your own electrum server (e.g. `ssl://host:50002` or `tcp://host:50001`).
-- `LDK_ESPLORA_SERVER`: Use an esplora server as the chain source instead of electrum (note: the public blockstream one is slow and can cause onchain syncing and issues with opening channels)
-- The configured electrum or esplora server is also used for onchain address lookups. Bitcoind has no address index, so when using `LDK_BITCOIND_RPC_HOST` these lookups go to `LDK_ESPLORA_SERVER` if configured, otherwise to `LDK_ELECTRUM_SERVER`.
+- The chain source is configured for all backends, see [Chain source](#chain-source).
 - `LDK_VSS_URL`: Use VSS (encrypted remote storage) rather than local sqlite store for lightning and bitcoin data. Currently this feature only works for brand new Alby Hub instances that are connected to Alby Accounts with an active subscription plan.
 - `LDK_LISTENING_ADDRESSES`: configure listening addresses, required for public channels, and ideally reachable if you would like others to be able to initiate peering with your node.
 - `LDK_ANNOUNCEMENT_ADDRESSES`: configure announcement addresses (only required if you use a VPN)
@@ -271,32 +290,25 @@ _To configure via env, the following parameters must be provided:_
 
 - `MEMPOOL_API=https://mutinynet.com/api`
 - `NETWORK=signet`
-- `LDK_ELECTRUM_SERVER=electrum.mutinynet.com:50001`
+- `ELECTRUM_SERVER=electrum.mutinynet.com:50001`
 - `LDK_GOSSIP_SOURCE=https://rgs.mutinynet.com/snapshot` (NOTE: by default ALby Hub does not use RGS)
 
 (or esplora instead of electrum)
 
-- `LDK_ESPLORA_SERVER=https://mutinynet.com/api`
+- `ESPLORA_SERVER=https://mutinynet.com/api`
 
 ##### Signet
 
 - `MEMPOOL_API=https://mempool.space/signet/api`
-- `LDK_NETWORK=signet`
-- `LDK_ESPLORA_SERVER=https://mempool.space/signet/api`
+- `NETWORK=signet`
+- `ESPLORA_SERVER=https://mempool.space/signet/api`
 
 ##### Testnet (Not recommended - try Mutinynet)
 
 - `MEMPOOL_API=https://mempool.space/testnet/api`
 - `NETWORK=testnet`
-- `LDK_ESPLORA_SERVER=https://mempool.space/testnet/api`
+- `ESPLORA_SERVER=https://mempool.space/testnet/api`
 - `LDK_GOSSIP_SOURCE=https://rapidsync.lightningdevkit.org/testnet/snapshot` (NOTE: by default ALby Hub does not use RGS)
-
-###### Connect to your own bitcoind
-
-- `LDK_BITCOIND_RPC_HOST=127.0.0.1`
-- `LDK_BITCOIND_RPC_PORT=8332`
-- `LDK_BITCOIND_RPC_USER=yourusername`
-- `LDK_BITCOIND_RPC_PASSWORD=yourpassword`
 
 ### Phoenixd
 
@@ -557,7 +569,7 @@ LDK logs:
 
 Alby provides container images for each release. Please make sure to use a persistent volume. The lightning state and application state is persisted to disk.
 
-The examples below publish the port on `127.0.0.1` only, so Alby Hub is reachable from the Docker host but not from other machines. To reach it from other devices on your local network, use `-p 8080:8080` instead and make sure your firewall blocks the port from the internet.
+The examples below publish the port on `127.0.0.1` only, so Alby Hub is reachable from the Docker host but not from other machines. To reach it from other devices on your local network, use `-p 8080:8080` instead and make sure your firewall blocks the port from the internet. When doing so, also set a random setup code (e.g. `-e SETUP_CODE=<random-code>`) and open `http://<server-ip>:8080?c=<random-code>` to set up Alby Hub.
 
 #### From Alby's Container Registry
 

@@ -16,6 +16,21 @@ import (
 	"github.com/getAlby/hub/tests"
 )
 
+// waitForHoldInvoiceAccepted blocks until the self payment running in another
+// goroutine has marked the hold invoice as accepted.
+func waitForHoldInvoiceAccepted(t *testing.T, svc *tests.TestService, paymentHash string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var count int64
+		err := svc.DB.Model(&db.Transaction{}).Where(&db.Transaction{
+			Type:        constants.TRANSACTION_TYPE_INCOMING,
+			State:       constants.TRANSACTION_STATE_ACCEPTED,
+			PaymentHash: paymentHash,
+		}).Count(&count).Error
+		return err == nil && count == 1
+	}, 10*time.Second, 5*time.Millisecond, "hold invoice was not accepted")
+}
+
 func TestSelfHoldPaymentSettled(t *testing.T) {
 	ctx := context.TODO()
 
@@ -48,8 +63,7 @@ func TestSelfHoldPaymentSettled(t *testing.T) {
 		assert.Equal(t, false, result.Hold)
 	}()
 
-	// wait for payment to be accepted
-	time.Sleep(10 * time.Millisecond)
+	waitForHoldInvoiceAccepted(t, svc, paymentHash)
 	settledTransaction, err := transactionsService.SettleHoldInvoice(ctx, preimage, svc.LNClient, app.ID)
 	assert.NoError(t, err)
 	require.NotNil(t, settledTransaction)
@@ -94,8 +108,7 @@ func TestSelfHoldPaymentCanceled(t *testing.T) {
 		assert.Equal(t, false, failedOutgoingTransaction.Hold)
 	}()
 
-	// wait for payment to be accepted
-	time.Sleep(10 * time.Millisecond)
+	waitForHoldInvoiceAccepted(t, svc, paymentHash)
 	err = transactionsService.CancelHoldInvoice(ctx, paymentHash, svc.LNClient, app.ID)
 	assert.NoError(t, err)
 
@@ -106,6 +119,114 @@ func TestSelfHoldPaymentCanceled(t *testing.T) {
 	assert.Equal(t, true, updatedHoldTransaction.SelfPayment)
 	assert.Equal(t, true, updatedHoldTransaction.Hold)
 	wg.Wait()
+}
+
+func TestSelfHoldPaymentCanceledBeforeSettleCommits(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	preimage := tests.MockLNClientHoldTransaction.Preimage
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.MakeHoldInvoice(ctx, 1000, "Hold payment test", "", 0, paymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+	require.NoError(t, err)
+	// use the pubkey from the decoded tests.MockLNClientHoldTransaction invoice
+	svc.LNClient.(*tests.MockLn).Pubkey = "038a73de75fdc3c7ec951a5e0b0fa95c5cd353bd7ca72df2086aa228c1f92819a5"
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = transactionsService.SendPaymentSync(transaction.PaymentRequest, nil, nil, svc.LNClient, nil, nil)
+	}()
+
+	waitForHoldInvoiceAccepted(t, svc, paymentHash)
+
+	// settle reads the invoice while it is still accepted...
+	var acceptedTransaction db.Transaction
+	result := svc.DB.Limit(1).Find(&acceptedTransaction, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		State:       constants.TRANSACTION_STATE_ACCEPTED,
+		PaymentHash: paymentHash,
+	})
+	require.NoError(t, result.Error)
+	require.Equal(t, int64(1), result.RowsAffected)
+
+	// ...but the cancellation commits first
+	err = transactionsService.CancelHoldInvoice(ctx, paymentHash, svc.LNClient, app.ID)
+	require.NoError(t, err)
+	wg.Wait()
+
+	_, err = transactionsService.markTransactionSettled(&acceptedTransaction, preimage, 0, true)
+	assert.ErrorIs(t, err, lnclient.NewHoldInvoiceCanceledError())
+
+	incomingTransactionType := constants.TRANSACTION_TYPE_INCOMING
+	incomingTransaction, err := transactionsService.LookupTransaction(ctx, paymentHash, &incomingTransactionType, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_FAILED, incomingTransaction.State)
+
+	outgoingTransactionType := constants.TRANSACTION_TYPE_OUTGOING
+	outgoingTransaction, err := transactionsService.LookupTransaction(ctx, paymentHash, &outgoingTransactionType, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_FAILED, outgoingTransaction.State)
+}
+
+func TestSelfHoldPaymentCanceledCannotBePaidAgain(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.MakeHoldInvoice(ctx, 1000, "Hold payment test", "", 0, paymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+	require.NoError(t, err)
+	// use the pubkey from the decoded tests.MockLNClientHoldTransaction invoice
+	svc.LNClient.(*tests.MockLn).Pubkey = "038a73de75fdc3c7ec951a5e0b0fa95c5cd353bd7ca72df2086aa228c1f92819a5"
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = transactionsService.SendPaymentSync(transaction.PaymentRequest, nil, nil, svc.LNClient, nil, nil)
+	}()
+
+	waitForHoldInvoiceAccepted(t, svc, paymentHash)
+	err = transactionsService.CancelHoldInvoice(ctx, paymentHash, svc.LNClient, app.ID)
+	require.NoError(t, err)
+	wg.Wait()
+
+	result, err := transactionsService.SendPaymentSync(transaction.PaymentRequest, nil, nil, svc.LNClient, nil, nil)
+	assert.ErrorIs(t, err, NewNotFoundError())
+	assert.Nil(t, result)
+
+	incomingTransactionType := constants.TRANSACTION_TYPE_INCOMING
+	incomingTransaction, err := transactionsService.LookupTransaction(ctx, paymentHash, &incomingTransactionType, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_FAILED, incomingTransaction.State)
+
+	var outgoingTransactions []db.Transaction
+	err = svc.DB.Find(&outgoingTransactions, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_OUTGOING,
+		PaymentHash: paymentHash,
+	}).Error
+	require.NoError(t, err)
+	require.Len(t, outgoingTransactions, 2)
+	for _, outgoingTransaction := range outgoingTransactions {
+		assert.Equal(t, constants.TRANSACTION_STATE_FAILED, outgoingTransaction.State)
+	}
 }
 
 func TestWrappedInvoice(t *testing.T) {
@@ -257,9 +378,8 @@ func TestWrappedInvoice(t *testing.T) {
 		assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, result.State)
 	}()
 
-	// TODO: rather than wait, listen for the event
 	// Wait for Alice's payment to be accepted
-	time.Sleep(10 * time.Millisecond)
+	waitForHoldInvoiceAccepted(t, svc, mockBobHoldInvoice.PaymentHash)
 
 	// Bob pays Charlie's invoice to get the preimage
 	result, err := transactionsService.SendPaymentSync(charlieInvoice.PaymentRequest, nil, nil, svc.LNClient, &bobApp.ID, nil)

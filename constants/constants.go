@@ -43,6 +43,7 @@ const (
 	GET_BALANCE_SCOPE       = "get_balance"
 	GET_INFO_SCOPE          = "get_info"
 	MAKE_INVOICE_SCOPE      = "make_invoice"
+	HOLD_INVOICES_SCOPE     = "hold_invoices" // covers make_hold_invoice, settle_hold_invoice and cancel_hold_invoice
 	LOOKUP_INVOICE_SCOPE    = "lookup_invoice"
 	LIST_TRANSACTIONS_SCOPE = "list_transactions"
 	SIGN_MESSAGE_SCOPE      = "sign_message"

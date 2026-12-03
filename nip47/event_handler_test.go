@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -323,6 +324,54 @@ func doTestHandleResponse_NoPermission(t *testing.T, svc *tests.TestService, cre
 	assert.Equal(t, models.GET_BALANCE_METHOD, unmarshalledResponse.ResultType)
 	assert.Equal(t, "RESTRICTED", unmarshalledResponse.Error.Code)
 	assert.Equal(t, "This app does not have the get_balance scope", unmarshalledResponse.Error.Message)
+}
+
+func TestHandleResponse_UnknownMethod(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	albyOAuthSvc := alby.NewAlbyOAuthService(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher)
+	nip47svc := NewNip47Service(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher, albyOAuthSvc)
+
+	reqPrivateKey := nostr.GeneratePrivateKey()
+	reqPubkey, err := nostr.GetPublicKey(reqPrivateKey)
+	require.NoError(t, err)
+
+	_, cipher, err := tests.CreateAppWithPrivateKey(svc, reqPrivateKey, constants.ENCRYPTION_TYPE_NIP44_V2)
+	require.NoError(t, err)
+
+	payloadBytes, err := json.Marshal(map[string]interface{}{
+		"method": "unknown_method",
+	})
+	require.NoError(t, err)
+
+	msg, err := cipher.Encrypt(string(payloadBytes))
+	require.NoError(t, err)
+
+	reqEvent := &nostr.Event{
+		Kind:      models.REQUEST_KIND,
+		PubKey:    reqPubkey,
+		CreatedAt: nostr.Now(),
+		Tags:      nostr.Tags{[]string{"encryption", constants.ENCRYPTION_TYPE_NIP44_V2}},
+		Content:   msg,
+	}
+	err = reqEvent.Sign(reqPrivateKey)
+	require.NoError(t, err)
+
+	pool := tests.NewMockSimplePool()
+	nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
+
+	require.NotEmpty(t, pool.PublishedEvents)
+	decrypted, err := cipher.Decrypt(pool.PublishedEvents[0].Content)
+	require.NoError(t, err)
+
+	response := models.Response{}
+	err = json.Unmarshal([]byte(decrypted), &response)
+	require.NoError(t, err)
+	require.NotNil(t, response.Error)
+	assert.Equal(t, "unknown_method", response.ResultType)
+	assert.Equal(t, constants.ERROR_NOT_IMPLEMENTED, response.Error.Code)
 }
 
 func TestHandleResponse_Nip04_OldRequestForPayment(t *testing.T) {
@@ -669,6 +718,56 @@ func doTestHandleResponse_EncryptionTagDoesNotMatchPayload(t *testing.T, svc *te
 	assert.Contains(t, unmarshalledResponse.Error.Message, "failed to decrypt:")
 }
 
+func TestHandleResponse_MalformedRequest(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	albyOAuthSvc := alby.NewAlbyOAuthService(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher)
+	nip47svc := NewNip47Service(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher, albyOAuthSvc)
+
+	reqPrivateKey := nostr.GeneratePrivateKey()
+	reqPubkey, err := nostr.GetPublicKey(reqPrivateKey)
+	assert.NoError(t, err)
+
+	_, cipher, err := tests.CreateAppWithPrivateKey(svc, reqPrivateKey, constants.ENCRYPTION_TYPE_NIP44_V2)
+	assert.NoError(t, err)
+
+	// encrypts fine, but isn't a valid NIP-47 request
+	msg, err := cipher.Encrypt("not json")
+	assert.NoError(t, err)
+
+	reqEvent := &nostr.Event{
+		Kind:      models.REQUEST_KIND,
+		PubKey:    reqPubkey,
+		CreatedAt: nostr.Now(),
+		Tags:      nostr.Tags{[]string{"encryption", constants.ENCRYPTION_TYPE_NIP44_V2}},
+		Content:   msg,
+	}
+	err = reqEvent.Sign(reqPrivateKey)
+	assert.NoError(t, err)
+
+	pool := tests.NewMockSimplePool()
+
+	nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
+
+	require.Len(t, pool.PublishedEvents, 1)
+
+	decrypted, err := cipher.Decrypt(pool.PublishedEvents[0].Content)
+	assert.NoError(t, err)
+
+	unmarshalledResponse := models.Response{}
+	err = json.Unmarshal([]byte(decrypted), &unmarshalledResponse)
+	assert.NoError(t, err)
+	assert.Nil(t, unmarshalledResponse.Result)
+	assert.Equal(t, constants.ERROR_BAD_REQUEST, unmarshalledResponse.Error.Code)
+
+	requestEvent := db.RequestEvent{}
+	err = svc.DB.First(&requestEvent, "nostr_id = ?", reqEvent.ID).Error
+	assert.NoError(t, err)
+	assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_ERROR, requestEvent.State)
+}
+
 // no relay accepts any published event
 type failingPool struct {
 	nostrmodels.SimplePool // for QuerySingle
@@ -720,4 +819,153 @@ func TestHandleResponse_PublishFailed(t *testing.T) {
 	responseEvent := db.ResponseEvent{}
 	require.NoError(t, svc.DB.First(&responseEvent, &db.ResponseEvent{RequestId: requestEvent.ID}).Error)
 	assert.Equal(t, db.RESPONSE_EVENT_STATE_PUBLISH_FAILED, responseEvent.State)
+}
+
+func TestHandleResponse_ExpiredRequest(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	albyOAuthSvc := alby.NewAlbyOAuthService(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher)
+	nip47svc := NewNip47Service(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher, albyOAuthSvc)
+
+	reqPrivateKey := nostr.GeneratePrivateKey()
+	reqPubkey, err := nostr.GetPublicKey(reqPrivateKey)
+	require.NoError(t, err)
+
+	_, cipher, err := tests.CreateAppWithPrivateKey(svc, reqPrivateKey, constants.ENCRYPTION_TYPE_NIP44_V2)
+	require.NoError(t, err)
+
+	payloadBytes, err := json.Marshal(map[string]interface{}{"method": models.GET_INFO_METHOD})
+	require.NoError(t, err)
+	msg, err := cipher.Encrypt(string(payloadBytes))
+	require.NoError(t, err)
+
+	reqEvent := &nostr.Event{
+		Kind:      models.REQUEST_KIND,
+		PubKey:    reqPubkey,
+		CreatedAt: nostr.Now(),
+		Tags: nostr.Tags{
+			[]string{"encryption", constants.ENCRYPTION_TYPE_NIP44_V2},
+			[]string{"expiration", strconv.FormatInt(time.Now().Add(-60*time.Second).Unix(), 10)},
+		},
+		Content: msg,
+	}
+	require.NoError(t, reqEvent.Sign(reqPrivateKey))
+
+	pool := tests.NewMockSimplePool()
+	nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
+
+	assert.Empty(t, pool.PublishedEvents)
+
+	requestEvent := db.RequestEvent{}
+	require.NoError(t, svc.DB.First(&requestEvent, "nostr_id = ?", reqEvent.ID).Error)
+	assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_ERROR, requestEvent.State)
+}
+
+func TestHandleResponse_UnexpiredRequest(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	albyOAuthSvc := alby.NewAlbyOAuthService(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher)
+	nip47svc := NewNip47Service(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher, albyOAuthSvc)
+
+	reqPrivateKey := nostr.GeneratePrivateKey()
+	reqPubkey, err := nostr.GetPublicKey(reqPrivateKey)
+	require.NoError(t, err)
+
+	_, cipher, err := tests.CreateAppWithPrivateKey(svc, reqPrivateKey, constants.ENCRYPTION_TYPE_NIP44_V2)
+	require.NoError(t, err)
+
+	payloadBytes, err := json.Marshal(map[string]interface{}{"method": models.GET_INFO_METHOD})
+	require.NoError(t, err)
+	msg, err := cipher.Encrypt(string(payloadBytes))
+	require.NoError(t, err)
+
+	reqEvent := &nostr.Event{
+		Kind:      models.REQUEST_KIND,
+		PubKey:    reqPubkey,
+		CreatedAt: nostr.Now(),
+		Tags: nostr.Tags{
+			[]string{"encryption", constants.ENCRYPTION_TYPE_NIP44_V2},
+			[]string{"expiration", strconv.FormatInt(time.Now().Add(60*time.Second).Unix(), 10)},
+		},
+		Content: msg,
+	}
+	require.NoError(t, reqEvent.Sign(reqPrivateKey))
+
+	pool := tests.NewMockSimplePool()
+	nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
+
+	assert.Len(t, pool.PublishedEvents, 1)
+}
+
+func TestHandleResponse_MalformedExpirationTag(t *testing.T) {
+	testCases := []struct {
+		expirationTag     []string
+		expectedErrorCode string
+	}{
+		// a tag without a value is not an expiration tag, the request is handled as normal
+		{expirationTag: []string{"expiration"}},
+		// an expiration that cannot be parsed is replied to with a bad request error
+		{expirationTag: []string{"expiration", "not-a-timestamp"}, expectedErrorCode: constants.ERROR_BAD_REQUEST},
+	}
+	for _, testCase := range testCases {
+		expirationTag := testCase.expirationTag
+		svc, err := tests.CreateTestService(t)
+		require.NoError(t, err)
+
+		albyOAuthSvc := alby.NewAlbyOAuthService(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher)
+		nip47svc := NewNip47Service(svc.DB, svc.Cfg, svc.Keys, svc.EventPublisher, albyOAuthSvc)
+
+		reqPrivateKey := nostr.GeneratePrivateKey()
+		reqPubkey, err := nostr.GetPublicKey(reqPrivateKey)
+		require.NoError(t, err)
+
+		_, cipher, err := tests.CreateAppWithPrivateKey(svc, reqPrivateKey, constants.ENCRYPTION_TYPE_NIP44_V2)
+		require.NoError(t, err)
+
+		payloadBytes, err := json.Marshal(map[string]interface{}{"method": models.GET_INFO_METHOD})
+		require.NoError(t, err)
+		msg, err := cipher.Encrypt(string(payloadBytes))
+		require.NoError(t, err)
+
+		reqEvent := &nostr.Event{
+			Kind:      models.REQUEST_KIND,
+			PubKey:    reqPubkey,
+			CreatedAt: nostr.Now(),
+			Tags: nostr.Tags{
+				[]string{"encryption", constants.ENCRYPTION_TYPE_NIP44_V2},
+				expirationTag,
+			},
+			Content: msg,
+		}
+		require.NoError(t, reqEvent.Sign(reqPrivateKey))
+
+		pool := tests.NewMockSimplePool()
+		nip47svc.HandleEvent(context.TODO(), pool, reqEvent, svc.LNClient)
+
+		require.Len(t, pool.PublishedEvents, 1)
+
+		decrypted, err := cipher.Decrypt(pool.PublishedEvents[0].Content)
+		require.NoError(t, err)
+
+		unmarshalledResponse := models.Response{}
+		require.NoError(t, json.Unmarshal([]byte(decrypted), &unmarshalledResponse))
+
+		requestEvent := db.RequestEvent{}
+		require.NoError(t, svc.DB.First(&requestEvent, "nostr_id = ?", reqEvent.ID).Error)
+
+		if testCase.expectedErrorCode == "" {
+			assert.Nil(t, unmarshalledResponse.Error)
+			assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_EXECUTED, requestEvent.State)
+		} else {
+			require.NotNil(t, unmarshalledResponse.Error)
+			assert.Equal(t, testCase.expectedErrorCode, unmarshalledResponse.Error.Code)
+			assert.Nil(t, unmarshalledResponse.Result)
+			assert.Equal(t, db.REQUEST_EVENT_STATE_HANDLER_ERROR, requestEvent.State)
+		}
+		svc.Remove()
+	}
 }

@@ -1,6 +1,7 @@
 package swaps
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,10 @@ import (
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/getAlby/hub/config"
+	"github.com/getAlby/hub/db"
+	"github.com/getAlby/hub/lnclient"
+	"github.com/getAlby/hub/logger"
+	testsdb "github.com/getAlby/hub/tests/db"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/zpay32"
 	"github.com/stretchr/testify/assert"
@@ -110,6 +115,25 @@ func TestCalculateMaxSwapOutSendAmountSat(t *testing.T) {
 	assert.Equal(t, uint64(0), calculateMaxSwapOutSendAmountSat(100_000, 100, 500, 300))
 }
 
+func TestCheckSwapProviderFees(t *testing.T) {
+	// small swaps are limited by the fixed 10_000 sat allowance
+	assert.NoError(t, checkSwapProviderFees(25_000, 125, 2_650))
+	assert.NoError(t, checkSwapProviderFees(25_000, 125, 9_875))
+	assert.Error(t, checkSwapProviderFees(25_000, 125, 9_876))
+
+	// large swaps are limited by 5% of the amount
+	assert.NoError(t, checkSwapProviderFees(1_000_000, 1_000, 49_000))
+	assert.Error(t, checkSwapProviderFees(1_000_000, 1_000, 49_001))
+}
+
+func TestCalculateMaxSwapInSendAmountSat(t *testing.T) {
+	// 100_000 invoice + 0.5% boltz + 1% alby fee (1_500) + 500 miner fee, plus 10 sat tolerance
+	assert.Equal(t, uint64(102_010), calculateMaxSwapInSendAmountSat(100_000, 0.5, 500))
+
+	// percentage fees are rounded up: 1% of 12_345 = 123.45
+	assert.Equal(t, uint64(12_345+124+500+10), calculateMaxSwapInSendAmountSat(12_345, 0, 500))
+}
+
 func TestValidateAddress(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -152,6 +176,40 @@ func TestSwapOutRejectsInvalidDestination(t *testing.T) {
 	assert.ErrorContains(t, err, "invalid bitcoin address")
 }
 
+// depositLNClient returns a fixed transaction ID for on-chain payments
+type depositLNClient struct {
+	lnclient.LNClient
+	txId string
+}
+
+func (c *depositLNClient) RedeemOnchainFunds(ctx context.Context, toAddress string, amountSat uint64, feeRate *uint64, sendAll bool) (string, error) {
+	return c.txId, nil
+}
+
+func TestFundInternalSwapInSavesDepositTxId(t *testing.T) {
+	logger.Init("4")
+	gormDB, err := testsdb.NewDB(t)
+	require.NoError(t, err)
+	defer testsdb.CloseDB(gormDB)
+
+	dbSwap := db.Swap{
+		SwapId: "internal-swap",
+		Type:   "in",
+		State:  "PENDING",
+	}
+	require.NoError(t, gormDB.Create(&dbSwap).Error)
+
+	svc := &swapsService{db: gormDB, lnClient: &depositLNClient{txId: "deposit-tx-id"}}
+
+	require.NoError(t, svc.fundInternalSwapIn(&dbSwap, "lockup-address", 100_000, nil))
+
+	swap, err := svc.GetSwap("internal-swap")
+	require.NoError(t, err)
+	assert.Equal(t, "deposit-tx-id", swap.DepositTxId)
+	// only the swap provider reporting the transaction sets the lockup transaction ID
+	assert.Empty(t, swap.LockupTxId)
+}
+
 func TestRefundSwapRejectsInvalidAddress(t *testing.T) {
 	svc := &swapsService{
 		cfg: &testConfig{network: "bitcoin"},
@@ -159,4 +217,27 @@ func TestRefundSwapRejectsInvalidAddress(t *testing.T) {
 
 	err := svc.RefundSwap("dummy-swap-id", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", false)
 	assert.ErrorContains(t, err, "refund address validation failed")
+}
+
+func TestGetSwap(t *testing.T) {
+	logger.Init("4")
+	gormDB, err := testsdb.NewDB(t)
+	require.NoError(t, err)
+	defer testsdb.CloseDB(gormDB)
+
+	require.NoError(t, gormDB.Create(&db.Swap{
+		SwapId: "existing-swap",
+		Type:   "in",
+		State:  "PENDING",
+	}).Error)
+
+	svc := &swapsService{db: gormDB}
+
+	swap, err := svc.GetSwap("existing-swap")
+	require.NoError(t, err)
+	assert.Equal(t, "existing-swap", swap.SwapId)
+
+	swap, err = svc.GetSwap("unknown-swap")
+	assert.ErrorIs(t, err, ErrSwapNotFound)
+	assert.Nil(t, swap)
 }

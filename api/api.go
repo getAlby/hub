@@ -530,13 +530,15 @@ func (api *api) ListApps(limit uint64, offset uint64, filters ListAppsFilters, o
 	query := api.db
 
 	if filters.Name != "" {
-		// searching for "Damus" will return "Damus" and "Damus (1)"
-		// Use case-insensitive search for both SQLite and PostgreSQL
+		// match anywhere in the name, case-insensitively: searching for "lby"
+		// will return "Alby Go", and "Damus" will return "Damus" and "Damus (1)"
+		nameLike := "name LIKE ? ESCAPE '\\'"
 		if api.db.Dialector.Name() == "postgres" {
-			query = query.Where("name ILIKE ?", filters.Name+"%")
-		} else {
-			query = query.Where("name LIKE ?", filters.Name+"%")
+			nameLike = "name ILIKE ? ESCAPE '\\'"
 		}
+		// escape LIKE wildcards so the name is matched literally
+		escapedName := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(filters.Name)
+		query = query.Where(nameLike, "%"+escapedName+"%")
 	}
 
 	if filters.AppStoreAppId != "" {
@@ -878,8 +880,15 @@ func (api *api) GetAutoSwapConfig() (*GetAutoSwapConfigResponse, error) {
 	swapOutAmountStr, _ := api.cfg.Get(config.AutoSwapAmountKey, "")
 	swapOutDestination, _ := api.cfg.Get(config.AutoSwapDestinationKey, "")
 
-	if xpub := api.svc.GetSwapsService().GetDecryptedAutoSwapXpub(); xpub != "" {
+	swapOutDestinationType := ""
+	if swapOutDestination != "" {
+		swapOutDestinationType = "address"
+	}
+
+	xpub := api.svc.GetSwapsService().GetDecryptedAutoSwapXpub()
+	if xpub != "" {
 		swapOutDestination = xpub
+		swapOutDestinationType = "xpub"
 	}
 
 	swapOutEnabled := swapOutBalanceThresholdStr != "" && swapOutAmountStr != ""
@@ -902,6 +911,7 @@ func (api *api) GetAutoSwapConfig() (*GetAutoSwapConfigResponse, error) {
 		SwapAmount:          swapOutAmountSat,
 		SwapAmountSat:       swapOutAmountSat,
 		Destination:         swapOutDestination,
+		DestinationType:     swapOutDestinationType,
 	}, nil
 }
 
@@ -952,6 +962,7 @@ func toApiSwap(swap *swaps.Swap) *Swap {
 		RefundAddress:      swap.RefundAddress,
 		LockupAddress:      swap.LockupAddress,
 		LockupTxId:         swap.LockupTxId,
+		DepositTxId:        swap.DepositTxId,
 		ClaimTxId:          swap.ClaimTxId,
 		AutoSwap:           swap.AutoSwap,
 		BoltzPubkey:        swap.BoltzPubkey,
@@ -1289,50 +1300,15 @@ func (api *api) GetNewOnchainAddress(ctx context.Context) (string, error) {
 	if lnClient == nil {
 		return "", ErrLNClientNotStarted
 	}
-	address, err := lnClient.GetNewOnchainAddress(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	err = api.cfg.SetUpdate(config.OnchainAddressKey, address, "")
-	if err != nil {
-		logger.Logger.WithError(err).Error("Failed to save new onchain address to config")
-	}
-
-	return address, nil
+	return lnClient.GetNewOnchainAddress(ctx)
 }
 
 func (api *api) GetUnusedOnchainAddress(ctx context.Context) (string, error) {
-	if api.svc.GetLNClient() == nil {
+	lnClient := api.svc.GetLNClient()
+	if lnClient == nil {
 		return "", ErrLNClientNotStarted
 	}
-
-	currentAddress, err := api.cfg.Get(config.OnchainAddressKey, "")
-	if err != nil {
-		logger.Logger.WithError(err).Error("Failed to get current address from config")
-		return "", err
-	}
-
-	if currentAddress != "" {
-		// check if address has any transactions
-		hasTransactions, err := api.addressHasTransactions(ctx, currentAddress)
-		if err != nil {
-			logger.Logger.WithError(err).Error("Failed to get current address transactions")
-			return currentAddress, nil
-		}
-
-		if !hasTransactions {
-			// address has not been used yet
-			return currentAddress, nil
-		}
-	}
-
-	newAddress, err := api.GetNewOnchainAddress(ctx)
-	if err != nil {
-		logger.Logger.WithError(err).Error("Failed to retrieve new onchain address")
-		return "", err
-	}
-	return newAddress, nil
+	return lnClient.GetUnusedOnchainAddress(ctx)
 }
 
 func (api *api) SignMessage(ctx context.Context, message string) (*SignMessageResponse, error) {
@@ -1518,6 +1494,7 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 		return nil, err
 	}
 	info.SetupCompleted = setupCompleted
+	info.SetupCodeRequired = !setupCompleted && api.cfg.GetEnv().SetupCode != ""
 	info.Currency = api.cfg.GetCurrency()
 	info.BitcoinDisplayFormat = api.cfg.GetBitcoinDisplayFormat()
 	info.StartupState = api.svc.GetStartupState()
@@ -1529,7 +1506,6 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	info.Running = lnClient != nil
 	info.NodeMigrationFileCreated = api.nodeMigrationFileCreated.Load()
 	info.BackendType = backendType
-	info.AlbyAuthUrl = api.albyOAuthSvc.GetAuthUrl()
 	info.OAuthRedirect = !api.cfg.GetEnv().IsDefaultClientId()
 	info.Version = version.Tag
 	info.EnableAdvancedSetup = api.cfg.GetEnv().EnableAdvancedSetup

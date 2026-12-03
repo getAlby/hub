@@ -168,6 +168,8 @@ Code under `frontend/platform_specific/http/` and `frontend/platform_specific/wa
 - Idiomatic Go; `gofmt` formatting expected.
 - Structured logging via `logrus` with contextual fields — no `fmt.Print`.
 - Error wrapping with `fmt.Errorf("context: %w", err)` for debugging.
+- Handle errors with an `err != nil` check that logs or wraps the error and returns early — never branch on `err == nil`.
+- Do not put assignments inside conditionals (`if x := f(); x != nil {`). Assign on its own line, then check.
 - Use the event publisher for cross-service communication.
 - New API endpoints belong in `api/api.go` with corresponding HTTP routes in `http/http_service.go`.
 
