@@ -793,9 +793,8 @@ func (svc *swapsService) RefundSwap(swapId, address string, enableRetries bool) 
 	}
 
 	var swap db.Swap
-	query := svc.db.Limit(1).Find(&swap, &db.Swap{
-		SwapId: swapId,
-	})
+	// explicit condition, as a struct filter would skip an empty swap ID
+	query := svc.db.Limit(1).Where("swap_id = ?", swapId).Find(&swap)
 	err := query.Error
 	if err != nil {
 		logger.Logger.WithField("swapId", swapId).WithError(err).Error("Failed to lookup swap")
@@ -1015,9 +1014,8 @@ func (svc *swapsService) RefundSwap(swapId, address string, enableRetries bool) 
 
 func (svc *swapsService) GetSwap(swapId string) (*Swap, error) {
 	var swap db.Swap
-	result := svc.db.Limit(1).Find(&swap, &db.Swap{
-		SwapId: swapId,
-	})
+	// explicit condition, as a struct filter would skip an empty swap ID
+	result := svc.db.Limit(1).Where("swap_id = ?", swapId).Find(&swap)
 
 	if result.Error != nil {
 		logger.Logger.WithError(result.Error).Error("Failed to get swap")

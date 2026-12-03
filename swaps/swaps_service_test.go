@@ -240,4 +240,26 @@ func TestGetSwap(t *testing.T) {
 	swap, err = svc.GetSwap("unknown-swap")
 	assert.ErrorIs(t, err, ErrSwapNotFound)
 	assert.Nil(t, swap)
+
+	swap, err = svc.GetSwap("")
+	assert.ErrorIs(t, err, ErrSwapNotFound)
+	assert.Nil(t, swap)
+}
+
+func TestRefundSwapRequiresSwapId(t *testing.T) {
+	logger.Init("4")
+	gormDB, err := testsdb.NewDB(t)
+	require.NoError(t, err)
+	defer testsdb.CloseDB(gormDB)
+
+	require.NoError(t, gormDB.Create(&db.Swap{
+		SwapId: "existing-swap",
+		Type:   "out",
+		State:  "PENDING",
+	}).Error)
+
+	svc := &swapsService{db: gormDB}
+
+	err = svc.RefundSwap("", "", false)
+	assert.ErrorContains(t, err, "Could not find swap")
 }
