@@ -150,7 +150,33 @@ export function SetupGreenlightCert() {
           </p>
         </div>
 
-        <Button type="submit" disabled={!file || uploading || waiting}>
+        {!unlockPassword && (
+          <Alert variant="destructive">
+            <AlertTitle>Unlock password missing</AlertTitle>
+            <AlertDescription>
+              The page was reloaded, which clears the password held in memory.
+              Go back and choose your password again, then upload the
+              certificate.
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-3"
+                onClick={() => navigate("/setup/password")}
+              >
+                Back to password
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+        {unlockPassword && !file && (
+          <p className="text-sm text-muted-foreground">
+            Choose the certificate zip above to enable the upload button.
+          </p>
+        )}
+        <Button
+          type="submit"
+          disabled={!unlockPassword || !file || uploading || waiting}
+        >
           <UploadIcon className="size-4" />
           {uploading ? "Uploading..." : "Upload & verify"}
         </Button>
