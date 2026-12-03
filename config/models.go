@@ -89,7 +89,11 @@ type AppConfig struct {
 	// Opt in to a cooperative close of an outbound channel that is stuck in
 	// lock-in (funding deep enough, hosted node never locked it in). Off by
 	// default: the operator reopens afterwards.
-	GreenlightAutoCloseStuckLockin bool `envconfig:"GREENLIGHT_AUTO_CLOSE_STUCK_LOCKIN"`
+	// LSP node id (hex) for the hub's own LSPS2 client flow, which lets the hub
+	// choose the invoice preimage (Greenlight's LspInvoice never reveals it).
+	// Empty = use Greenlight's LspInvoice.
+	GreenlightLsps2LspNodeId       string `envconfig:"GREENLIGHT_LSPS2_LSP_ID"`
+	GreenlightAutoCloseStuckLockin bool   `envconfig:"GREENLIGHT_AUTO_CLOSE_STUCK_LOCKIN"`
 	// Verified JIT payment-size bounds for the hosted LSP (sats). These are
 	// explicit because Greenlight's LspInvoice RPC does not expose a fee menu.
 	// 0 = unknown / do not display or enforce in the UI.

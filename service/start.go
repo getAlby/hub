@@ -803,6 +803,7 @@ func (svc *service) launchGreenlight(ctx context.Context, encryptionKey string) 
 		RefuseJitAfterLspViolation: env.GreenlightRefuseJitAfterLspViolation,
 	}
 	cfg.JitMaxFeePercent = env.GreenlightJitMaxFeePercent
+	cfg.Lsps2LspNodeId = env.GreenlightLsps2LspNodeId
 	cfg.AutoCloseStuckLockin = env.GreenlightAutoCloseStuckLockin
 	if env.GreenlightJitMaxFeeSat > 0 {
 		cfg.JitMaxFeeMsat = env.GreenlightJitMaxFeeSat * 1000

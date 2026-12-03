@@ -22,6 +22,13 @@ func (g *GreenlightService) receiveAboveInbound(ctx context.Context, amountMsat,
 		return nil, fmt.Errorf("cannot receive %s: JIT invoices refused after an LSP opening-fee violation (inbound %s)",
 			fmtSats(amountMsat), fmtSats(inbound))
 	}
+	if g.config.Lsps2LspNodeId != "" {
+		if tx, err := g.receiveViaOwnLsps2(ctx, amountMsat, inbound, description, descriptionHash, label); err == nil {
+			return tx, nil
+		} else {
+			logger.Logger.WithError(err).Warn("greenlight: hub-side LSPS2 invoice failed, falling back to LspInvoice")
+		}
+	}
 	jit, jitErr := g.lspInvoice(ctx, uint64(amountMsat), description, label)
 	if jitErr == nil {
 		if err := checkJitQuote(uint64(amountMsat), jit.OpeningFeeMsat, g.config.JitMaxFeeMsat, g.config.JitMaxFeePercent); err != nil {
@@ -158,4 +165,32 @@ func fmtSats[T int64 | uint64](msat T) string {
 	}
 	frac := strings.TrimRight(fmt.Sprintf("%03d", m%1000), "0")
 	return fmt.Sprintf("%s%d.%s sats", neg, m/1000, frac)
+}
+
+// receiveViaOwnLsps2 is the B9 path: the hub negotiates LSPS2 itself, so the
+// invoice carries a hub-chosen preimage like LDK's.
+func (g *GreenlightService) receiveViaOwnLsps2(ctx context.Context, amountMsat, inbound int64, description, descriptionHash, label string) (*lnclient.Transaction, error) {
+	res, err := g.lsps2ClientInvoice(ctx, g.config.Lsps2LspNodeId, uint64(amountMsat), description, label)
+	if err != nil {
+		return nil, err
+	}
+	paymentHash := hex.EncodeToString(res.PaymentHash)
+	g.rememberJitInvoice(paymentHash, uint64(amountMsat), res.FeeMsat)
+	expiresAt := int64(res.ExpiresAt)
+	logger.Logger.WithFields(logrus.Fields{
+		"opening_fee_msat": res.FeeMsat, "inbound_msat": inbound, "amount_msat": amountMsat,
+	}).Info("greenlight JIT invoice via hub-side LSPS2")
+	return &lnclient.Transaction{
+		Type:            "incoming",
+		Invoice:         res.Bolt11,
+		Description:     description,
+		DescriptionHash: descriptionHash,
+		Preimage:        hex.EncodeToString(res.Preimage),
+		PaymentHash:     paymentHash,
+		AmountMsat:      amountMsat,
+		FeesPaidMsat:    i64(res.FeeMsat),
+		CreatedAt:       time.Now().Unix(),
+		ExpiresAt:       &expiresAt,
+		Metadata:        lnclient.Metadata{"jit_advertised_fee_msat": res.FeeMsat},
+	}, nil
 }

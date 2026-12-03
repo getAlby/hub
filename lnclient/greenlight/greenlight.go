@@ -67,6 +67,9 @@ type Config struct {
 	// AutoCloseStuckLockin cooperatively closes an outbound channel that
 	// the hosted node never locked in (see channelmonitor.go). Default off.
 	AutoCloseStuckLockin bool
+
+	// Lsps2LspNodeId enables the hub-side LSPS2 client (lsps2_client.go).
+	Lsps2LspNodeId string
 	// JitMinPaymentSizeMsat and JitMaxPaymentSizeMsat are the verified
 	// payment-size bounds for the hosted LSP. 0 means unknown; no value is
 	// reported to /api/jit-channels-info and the UI does not constrain input.
@@ -183,6 +186,7 @@ func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublis
 		workDir:        workDir,
 		jitPending:     make(map[string]jitInvoiceRecord),
 	}
+	svc.loadJitPending()
 
 	// Fail fast on a truly unreachable node — but never lock the user out
 	// of their hub: a *frozen* node (Blockstream/greenlight#739 — hsmd
@@ -1243,8 +1247,13 @@ func (g *GreenlightService) GetNewOnchainAddress(ctx context.Context) (string, e
 	return "", fmt.Errorf("unknown default onchain address type")
 }
 
+// ResetRouter is a no-op, like the CLN backend: the hosted node's routing view
+// (xpay/askrene layers) is not reachable through cln-grpc, so stale channel
+// knowledge cannot be cleared from here. Returning an error made the UI's
+// "reset router" button fail for a feature CLN silently skips.
 func (g *GreenlightService) ResetRouter(key string) error {
-	return errors.New("not implemented")
+	logger.Logger.Info("greenlight: ResetRouter is a no-op (the hosted node's routing view cannot be reset through cln-grpc)")
+	return nil
 }
 
 func (g *GreenlightService) GetOnchainBalance(ctx context.Context) (*lnclient.OnchainBalanceResponse, error) {

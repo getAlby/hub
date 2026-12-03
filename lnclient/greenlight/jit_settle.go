@@ -1,6 +1,9 @@
 package greenlight
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/getAlby/hub/events"
@@ -82,6 +85,49 @@ func (g *GreenlightService) rememberJitInvoice(paymentHashHex string, invoiceAmo
 		AdvertisedFeeMsat: advertisedFeeMsat,
 		CreatedAt:         time.Now(),
 	}
+	g.saveJitPendingLocked()
+}
+
+const jitPendingFile = "jit_pending.json"
+const jitPendingMaxAge = 48 * time.Hour
+
+// The quote must survive a hub restart between minting a JIT invoice and its
+// payment: without it the settle check is skipped and the payment is recorded
+// at the fee-reduced amount.
+func (g *GreenlightService) saveJitPendingLocked() {
+	if g.workDir == "" {
+		return
+	}
+	data, err := json.Marshal(g.jitPending)
+	if err != nil {
+		return
+	}
+	p := filepath.Join(g.workDir, jitPendingFile)
+	if os.WriteFile(p+".tmp", data, 0o600) == nil && os.Rename(p+".tmp", p) == nil {
+		return
+	}
+	logger.Logger.Warn("greenlight: failed to persist JIT quotes")
+}
+
+func (g *GreenlightService) loadJitPending() {
+	if g.workDir == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(g.workDir, jitPendingFile))
+	if err != nil {
+		return
+	}
+	var m map[string]jitInvoiceRecord
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	g.jitMtx.Lock()
+	defer g.jitMtx.Unlock()
+	for h, r := range m {
+		if time.Since(r.CreatedAt) < jitPendingMaxAge {
+			g.jitPending[h] = r
+		}
+	}
 }
 
 func (g *GreenlightService) takeJitInvoice(paymentHashHex string) (jitInvoiceRecord, bool) {
@@ -90,6 +136,7 @@ func (g *GreenlightService) takeJitInvoice(paymentHashHex string) (jitInvoiceRec
 	rec, ok := g.jitPending[paymentHashHex]
 	if ok {
 		delete(g.jitPending, paymentHashHex)
+		g.saveJitPendingLocked()
 	}
 	return rec, ok
 }

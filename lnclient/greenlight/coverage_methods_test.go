@@ -15,11 +15,11 @@ import (
 // that previously had none, plus fail-fast guarantees for the unsupported
 // methods (they must not reach the node, so a wedged node cannot hang them).
 
-func TestCoverage_ResetRouterNotImplemented(t *testing.T) {
+func TestCoverage_ResetRouterIsNoopLikeCLN(t *testing.T) {
 	svc, cleanup := newTestService(t, newMockNode())
 	defer cleanup()
-	if err := svc.ResetRouter("any"); err == nil {
-		t.Fatal("ResetRouter must report not implemented")
+	if err := svc.ResetRouter("any"); err != nil {
+		t.Fatalf("ResetRouter must be a no-op like the CLN backend: %v", err)
 	}
 }
 
