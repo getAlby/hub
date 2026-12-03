@@ -20,6 +20,16 @@ type lspInvoiceResult struct {
 	OpeningFeeMsat uint64
 }
 
+// B9 (root cause, verified against Greenlight and Core Lightning sources): the
+// hosted lsp_invoice RPC has no preimage or payment_hash input. gl-plugin
+// forwards the request to CLN's lsps-lsps2-invoice, which draws a random
+// preimage inside lightningd (on_lsps_lsps2_invoice, gen_rand_preimage_hex)
+// and keys the LSPS2 approval to the resulting hash. lightningd only reveals
+// payment_preimage in listinvoices once the invoice is PAID, so the hub cannot
+// know it earlier and cannot supply its own. Invoices that need no JIT channel
+// are made by MakeInvoice with a hub-generated preimage and are unaffected.
+// Fix needed upstream: an optional preimage on LspInvoiceRequest.
+
 // lspInvoice calls /greenlight.Node/LspInvoice on the same mTLS connection
 // as cln-grpc. The plugin negotiates LSPS2 when inbound is short and
 // otherwise mints a regular invoice (opening_fee_msat = 0).
