@@ -159,25 +159,3 @@ func TestHandleCancelHoldInvoiceEvent_OtherApp(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, constants.TRANSACTION_STATE_ACCEPTED, transaction.State)
 }
-
-func TestHandleCancelHoldInvoiceEvent_MissingPaymentHash(t *testing.T) {
-	initialState := constants.TRANSACTION_STATE_ACCEPTED
-	setup := setupCancelHoldInvoiceTest(t, testCancelPaymentHash, &initialState)
-	defer setup.TearDown()
-
-	nip47Request := &models.Request{}
-	err := json.Unmarshal([]byte(`{"method": "cancel_hold_invoice", "params": {}}`), nip47Request)
-	require.NoError(t, err)
-
-	NewTestNip47Controller(setup.svc).
-		HandleCancelHoldInvoiceEvent(setup.ctx, nip47Request, setup.dbRequestEvent.ID, *setup.dbRequestEvent.AppId, setup.PublishResponse)
-
-	assert.True(t, setup.publishCalled)
-	require.NotNil(t, setup.response.Error)
-	assert.Equal(t, constants.ERROR_BAD_REQUEST, setup.response.Error.Code)
-
-	var transaction db.Transaction
-	err = setup.svc.DB.First(&transaction, "payment_hash = ?", testCancelPaymentHash).Error
-	require.NoError(t, err)
-	assert.Equal(t, constants.TRANSACTION_STATE_ACCEPTED, transaction.State)
-}

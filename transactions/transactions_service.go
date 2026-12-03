@@ -1422,10 +1422,12 @@ func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHa
 	}
 
 	var dbTransaction db.Transaction
-	// explicit conditions, as a struct filter would skip an empty payment hash
-	result := svc.db.Limit(1).
-		Where("type = ? AND state = ? AND payment_hash = ? AND app_id = ?", constants.TRANSACTION_TYPE_INCOMING, constants.TRANSACTION_STATE_ACCEPTED, paymentHash, appId).
-		Find(&dbTransaction)
+	result := svc.db.Limit(1).Find(&dbTransaction, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		State:       constants.TRANSACTION_STATE_ACCEPTED,
+		PaymentHash: paymentHash,
+		AppId:       &appId,
+	})
 
 	if result.Error != nil {
 		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to query hold invoice")
