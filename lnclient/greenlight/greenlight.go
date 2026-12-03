@@ -124,7 +124,8 @@ type GreenlightService struct {
 	keysendMtx  sync.Mutex
 	keysendSeen map[string]time.Time
 
-	onchain onchainStateStore // see onchain_state.go
+	onchain  onchainStateStore // see onchain_state.go
+	hintWarn hintState         // see routehints.go
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -561,7 +562,15 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 		req.Exposeprivatechannels = Exposeprivatechannels
 	}
 
-	resp, err := g.client.Invoice(ctx, req)
+	var resp *clngrpc.InvoiceResponse
+	if throughNodePubkey == nil && !deschashonly && description != "" {
+		resp = g.tryHintedInvoice(ctx, req, uint64(amountMsat), description)
+	} else if throughNodePubkey == nil {
+		g.warnMayBeUnreachableIfPrivate(ctx, "hub-built route hints need a plain description (description_hash or empty description)")
+	}
+	if resp == nil {
+		resp, err = g.client.Invoice(ctx, req)
+	}
 	if err != nil {
 		logger.Logger.WithError(err).Error("invoice failed")
 		return nil, fmt.Errorf("invoice failed: %w", err)

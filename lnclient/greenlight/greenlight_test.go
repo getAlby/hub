@@ -42,6 +42,12 @@ func TestMain(m *testing.M) {
 type mockNode struct {
 	clngrpc.UnimplementedNodeServer
 
+	invoiceCalls  int
+	delCalls      int
+	delErr        error
+	createErr     error
+	createdBolt11 []string
+
 	mu            sync.Mutex
 	addrCount     int
 	withdrawCalls int
@@ -211,11 +217,45 @@ func (m *mockNode) Invoice(ctx context.Context, req *clngrpc.InvoiceRequest) (*c
 	}
 	m.preimages[phHex] = preimage
 
+	secret := sha256.Sum256(append([]byte("secret"), paymentHash[:]...))
+	m.invoiceCalls++
 	return &clngrpc.InvoiceResponse{
-		Bolt11:      bolt11,
-		PaymentHash: paymentHash[:],
-		ExpiresAt:   uint64(now) + expiry,
+		Bolt11:        bolt11,
+		PaymentHash:   paymentHash[:],
+		ExpiresAt:     uint64(now) + expiry,
+		PaymentSecret: secret[:],
 	}, nil
+}
+
+func (m *mockNode) DelInvoice(ctx context.Context, req *clngrpc.DelinvoiceRequest) (*clngrpc.DelinvoiceResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.delCalls++
+	if m.delErr != nil {
+		return nil, m.delErr
+	}
+	for h, inv := range m.invoices {
+		if inv.Label == req.Label {
+			delete(m.invoices, h)
+		}
+	}
+	return &clngrpc.DelinvoiceResponse{Label: req.Label}, nil
+}
+
+func (m *mockNode) CreateInvoice(ctx context.Context, req *clngrpc.CreateinvoiceRequest) (*clngrpc.CreateinvoiceResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.createErr != nil {
+		return nil, m.createErr
+	}
+	m.createdBolt11 = append(m.createdBolt11, req.Invstring)
+	h := sha256.Sum256(req.Preimage)
+	phHex := hex.EncodeToString(h[:])
+	b := req.Invstring
+	m.invoices[phHex] = &clngrpc.ListinvoicesInvoices{Label: req.Label, PaymentHash: h[:], Status: clngrpc.ListinvoicesInvoices_UNPAID,
+		ExpiresAt: uint64(time.Now().Unix()) + 3600, Bolt11: &b}
+	m.preimages[phHex] = req.Preimage
+	return &clngrpc.CreateinvoiceResponse{Bolt11: &b, PaymentHash: h[:], ExpiresAt: uint64(time.Now().Unix()) + 3600}, nil
 }
 
 func (m *mockNode) ListInvoices(ctx context.Context, req *clngrpc.ListinvoicesRequest) (*clngrpc.ListinvoicesResponse, error) {
