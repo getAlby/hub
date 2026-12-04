@@ -478,6 +478,7 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		return nil, err
 	}
 
+	customPreimage := preimage != ""
 	if preimage == "" {
 		preImageBytes, err := makePreimageHex()
 		if err != nil {
@@ -604,7 +605,13 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 			}
 		}
 	} else {
-		payKeysendResponse, err = lnClient.SendKeysend(amountMsat, destination, customRecords, preimage)
+		backendPreimage := preimage
+		if generator, ok := lnClient.(lnclient.KeysendPreimageGenerator); ok && generator.GeneratesKeysendPreimage() {
+			if !customPreimage {
+				backendPreimage = ""
+			}
+		}
+		payKeysendResponse, err = lnClient.SendKeysend(amountMsat, destination, customRecords, backendPreimage)
 	}
 
 	if err != nil {
@@ -621,6 +628,13 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}
 
 		return nil, err
+	}
+
+	if payKeysendResponse.Preimage != "" {
+		preimage = payKeysendResponse.Preimage
+	}
+	if payKeysendResponse.PaymentHash != "" && payKeysendResponse.PaymentHash != dbTransaction.PaymentHash {
+		dbTransaction.PaymentHash = payKeysendResponse.PaymentHash
 	}
 
 	// the payment definitely succeeded
@@ -1569,6 +1583,7 @@ func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transac
 		err = tx.Model(dbTransaction).Updates(map[string]interface{}{
 			"State":          constants.TRANSACTION_STATE_SETTLED,
 			"Preimage":       &preimage,
+			"PaymentHash":    dbTransaction.PaymentHash,
 			"FeeMsat":        feeMsat,
 			"FeeReserveMsat": 0,
 			"SettledAt":      &settledAt,
