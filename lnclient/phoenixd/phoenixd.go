@@ -190,13 +190,13 @@ func (svc *PhoenixService) ListChannels(ctx context.Context) ([]lnclient.Channel
 }
 
 func (svc *PhoenixService) MakeInvoice(ctx context.Context, amountMsat int64, description string, descriptionHash string, expiry int64, throughNodePubkey *string) (transaction *lnclient.Transaction, err error) {
-	// TODO: support expiry
 	if expiry == 0 {
 		expiry = lnclient.DEFAULT_INVOICE_EXPIRY
 	}
 	form := url.Values{}
 	amountSat := strconv.FormatInt(amountMsat/1000, 10)
 	form.Add("amountSat", amountSat)
+	form.Add("expirySeconds", strconv.FormatInt(expiry, 10))
 	if description != "" {
 		form.Add("description", description)
 	} else if descriptionHash != "" {
