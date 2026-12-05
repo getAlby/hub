@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -14,8 +15,9 @@ import (
 )
 
 type lookupInvoiceParams struct {
-	Invoice     string `json:"invoice"`
-	PaymentHash string `json:"payment_hash"`
+	Invoice     string          `json:"invoice"`
+	PaymentHash string          `json:"payment_hash"`
+	Type        json.RawMessage `json:"type"` // Distinguishes an omitted type from explicit null.
 }
 
 type lookupInvoiceResponse struct {
@@ -29,6 +31,23 @@ func (controller *nip47Controller) HandleLookupInvoiceEvent(ctx context.Context,
 	if resp != nil {
 		publishResponse(resp, nostr.Tags{})
 		return
+	}
+
+	var transactionType *string
+	if len(lookupInvoiceParams.Type) > 0 {
+		var direction string
+		err := json.Unmarshal(lookupInvoiceParams.Type, &direction)
+		if err != nil || (direction != constants.TRANSACTION_TYPE_INCOMING && direction != constants.TRANSACTION_TYPE_OUTGOING) {
+			publishResponse(&models.Response{
+				ResultType: nip47Request.Method,
+				Error: &models.Error{
+					Code:    constants.ERROR_BAD_REQUEST,
+					Message: `type must be "incoming" or "outgoing"`,
+				},
+			}, nostr.Tags{})
+			return
+		}
+		transactionType = &direction
 	}
 
 	logger.Logger.WithFields(logrus.Fields{
@@ -59,7 +78,7 @@ func (controller *nip47Controller) HandleLookupInvoiceEvent(ctx context.Context,
 		paymentHash = paymentRequest.PaymentHash
 	}
 
-	dbTransaction, err := controller.transactionsService.LookupTransaction(ctx, paymentHash, nil, controller.lnClient, &appId)
+	dbTransaction, err := controller.transactionsService.LookupTransaction(ctx, paymentHash, transactionType, controller.lnClient, &appId)
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
 			"request_event_id": requestEventId,
