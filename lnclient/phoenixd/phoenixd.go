@@ -24,6 +24,10 @@ import (
 // errNotFound indicates that a payment was not found at the queried endpoint.
 var errNotFound = errors.New("phoenixd: payment not found")
 
+// maxInvoiceExpiry (one year, in seconds) caps requested invoice expiries, as
+// huge values overflow time.Duration when the expiry date is calculated.
+const maxInvoiceExpiry = 365 * 24 * 60 * 60
+
 type InvoiceResponse struct {
 	PaymentHash string `json:"paymentHash"`
 	Preimage    string `json:"preimage"`
@@ -190,9 +194,10 @@ func (svc *PhoenixService) ListChannels(ctx context.Context) ([]lnclient.Channel
 }
 
 func (svc *PhoenixService) MakeInvoice(ctx context.Context, amountMsat int64, description string, descriptionHash string, expiry int64, throughNodePubkey *string) (transaction *lnclient.Transaction, err error) {
-	if expiry == 0 {
+	if expiry <= 0 {
 		expiry = lnclient.DEFAULT_INVOICE_EXPIRY
 	}
+	expiry = min(expiry, maxInvoiceExpiry)
 	form := url.Values{}
 	amountSat := strconv.FormatInt(amountMsat/1000, 10)
 	form.Add("amountSat", amountSat)
