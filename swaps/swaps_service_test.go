@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -132,6 +134,34 @@ func TestCalculateMaxSwapInSendAmountSat(t *testing.T) {
 
 	// percentage fees are rounded up: 1% of 12_345 = 123.45
 	assert.Equal(t, uint64(12_345+124+500+10), calculateMaxSwapInSendAmountSat(12_345, 0, 500))
+}
+
+func TestSwapInfoMaxAmount(t *testing.T) {
+	// the provider's maximum applies to the invoice amount, which includes the
+	// fees, so swap outs leave 2% headroom below it
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limits := `"limits": {"minimal": 25000, "maximal": 2000099}`
+		switch r.URL.Path {
+		case "/v2/swap/reverse":
+			_, _ = w.Write([]byte(`{"BTC": {"BTC": {` + limits + `, "fees": {"percentage": 0.5, "minerFees": {"lockup": 500, "claim": 300}}}}}`))
+		case "/v2/swap/submarine":
+			_, _ = w.Write([]byte(`{"BTC": {"BTC": {` + limits + `, "fees": {"percentage": 0.1, "minerFees": 500}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+
+	svc := &swapsService{boltzApi: &boltz.Api{URL: provider.URL}}
+
+	swapOutInfo, err := svc.GetSwapOutInfo()
+	require.NoError(t, err)
+	// 98% of 2_000_099 is 1_960_097.02, rounded down to whole sats
+	assert.Equal(t, uint64(1_960_097), swapOutInfo.MaxAmountSat)
+
+	swapInInfo, err := svc.GetSwapInInfo()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2_000_099), swapInInfo.MaxAmountSat)
 }
 
 func TestValidateAddress(t *testing.T) {

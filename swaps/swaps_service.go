@@ -76,6 +76,9 @@ type SwapsService interface {
 
 const (
 	AlbySwapServiceFeePercentage = 1.0
+	// the provider's swap out maximum applies to the invoice amount, which
+	// includes the fees, so only this percentage of it can be swapped out
+	swapOutMaxAmountPercentage = 98
 )
 
 type SwapInfo struct {
@@ -730,7 +733,7 @@ func (svc *swapsService) GetSwapOutInfo() (*SwapInfo, error) {
 		BoltzServiceFee:    fees.Percentage,
 		BoltzNetworkFeeSat: fees.MinerFees.Lockup + fees.MinerFees.Claim,
 		MinAmountSat:       limits.Minimal,
-		MaxAmountSat:       limits.Maximal,
+		MaxAmountSat:       limits.Maximal * swapOutMaxAmountPercentage / 100,
 	}, nil
 }
 
