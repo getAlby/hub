@@ -31,6 +31,7 @@ func startFakeOrphanSigner(t *testing.T, name, dataDir string) (*exec.Cmd, <-cha
 	if err := os.WriteFile(filepath.Join(dataDir, "signer.pid"), []byte(strconv.Itoa(pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	waitForStableSigner(t, dataDir, script)
 	t.Cleanup(func() {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -40,6 +41,25 @@ func startFakeOrphanSigner(t *testing.T, name, dataDir string) (*exec.Cmd, <-cha
 		}
 	})
 	return cmd, done, pid, script
+}
+
+
+// waitForStableSigner waits until the fake signer's shell is the only
+// process matching the data dir. The script forks a `sleep` child; during
+// fork/exec the child can briefly carry the shell's cmdline while its exe
+// has already become /usr/bin/sleep, which makes identity checks fail
+// nondeterministically (seen on CI).
+func waitForStableSigner(t *testing.T, dataDir, glcliPath string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		procs, err := findSignerProcesses(dataDir)
+		if err == nil && len(procs) == 1 && matchesExecutable(procs[0].pid, procs[0].args, glcliPath) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("fake signer process did not stabilize")
 }
 
 func TestReapOrphanKeepsPidFileWhenIdentityUnknown(t *testing.T) {

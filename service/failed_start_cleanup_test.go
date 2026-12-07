@@ -121,6 +121,7 @@ func TestCleanupFailedStartReapsRenamedOrphanSigner(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dataDir, "signer.pid"), []byte(strconv.Itoa(pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	waitForStableSigner(t, dataDir, script)
 	if err := os.WriteFile(filepath.Join(dataDir, "hsm_secret"), make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
