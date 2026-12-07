@@ -67,7 +67,7 @@ import { request } from "src/utils/request";
 
 export default function Channels() {
   useSyncWallet();
-  const { data: channels } = useChannels();
+  const { data: channels } = useChannels(true);
   const { data: nodeConnectionInfo } = useNodeConnectionInfo();
   const { data: info, hasChannelManagement } = useInfo();
   const { data: balances } = useBalances(true);
