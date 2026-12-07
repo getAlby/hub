@@ -1916,6 +1916,11 @@ func (g *GreenlightService) clnInvoiceToTransaction(ctx context.Context, invoice
 		SettledAt:       paid_at,
 		Metadata:        metadata,
 	}
+	// Only signal an explicit received amount when the LSP skimmed an
+	// opening fee; otherwise AmountMsat already is the received amount.
+	if lspFeeMsat > 0 {
+		transaction.AmountReceivedMsat = amountMsat
+	}
 	return transaction, nil
 }
 

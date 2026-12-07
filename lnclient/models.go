@@ -35,7 +35,11 @@ type Transaction struct {
 	PaymentHash     string
 	AmountMsat      int64
 	FeesPaidMsat    int64
-	CreatedAt       int64
+	// AmountReceivedMsat is set by backends that know the amount actually
+	// received differs from the invoice amount (e.g. an LSP opening-fee
+	// skim on JIT invoices). Zero means "same as AmountMsat / unknown".
+	AmountReceivedMsat int64
+	CreatedAt          int64
 	ExpiresAt       *int64
 	SettledAt       *int64
 	Metadata        Metadata

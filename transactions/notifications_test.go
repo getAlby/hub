@@ -501,7 +501,7 @@ func TestNotifications_ReceivedJitPaymentCreditsReceivedAmount(t *testing.T) {
 	transactionsService.ConsumeEvent(ctx, &events.Event{
 		Event: "nwc_lnclient_payment_received",
 		Properties: &lnclient.Transaction{Type: "incoming", PaymentHash: "jit00000000000000000000000000000000000000000000000000000000000",
-			Preimage: "aa", AmountMsat: 47_500_000, FeesPaidMsat: 2_500_000},
+			Preimage: "aa", AmountMsat: 47_500_000, FeesPaidMsat: 2_500_000, AmountReceivedMsat: 47_500_000},
 	}, map[string]interface{}{})
 
 	var tx db.Transaction
