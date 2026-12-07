@@ -267,19 +267,17 @@ func (svc *transactionsService) MakeHoldInvoice(ctx context.Context, amountMsat 
 	defer makeHoldInvoiceLock.Unlock()
 
 	paymentHash = strings.ToLower(paymentHash)
-	// NOTE: a hold invoice may share its payment hash with a standard invoice (wrapped invoice)
-	var existingHoldInvoice db.Transaction
-	result := svc.db.Limit(1).Find(&existingHoldInvoice, &db.Transaction{
+	var existingTransaction db.Transaction
+	result := svc.db.Limit(1).Find(&existingTransaction, &db.Transaction{
 		Type:        constants.TRANSACTION_TYPE_INCOMING,
 		PaymentHash: paymentHash,
-		Hold:        true,
 	})
 	if result.Error != nil {
-		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to check for existing hold invoice")
+		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to check for existing transaction")
 		return nil, result.Error
 	}
 	if result.RowsAffected > 0 {
-		return nil, errors.New("a hold invoice with this payment hash already exists")
+		return nil, errors.New("an invoice with this payment hash already exists")
 	}
 
 	lnClientTransaction, err := lnClient.MakeHoldInvoice(ctx, int64(amountMsat), description, descriptionHash, int64(expiry), paymentHash, minCltvExpiryDelta)

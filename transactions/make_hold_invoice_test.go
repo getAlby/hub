@@ -44,3 +44,22 @@ func TestMakeHoldInvoice_ExistingPaymentHash(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), transactionCount)
 }
+
+func TestMakeHoldInvoice_PaymentHashOfStandardInvoice(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	invoice, err := transactionsService.MakeInvoice(ctx, 1000, "standard", "", 0, nil, svc.LNClient, &app.ID, nil, nil)
+	require.NoError(t, err)
+
+	_, err = transactionsService.MakeHoldInvoice(ctx, 1000, "hold", "", 0, invoice.PaymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+	require.Error(t, err)
+}
