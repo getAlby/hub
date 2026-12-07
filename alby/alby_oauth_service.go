@@ -588,11 +588,24 @@ func (svc *albyOAuthService) LinkAccount(ctx context.Context, lnClient lnclient.
 		return err
 	}
 
-	scopes, err := permissions.RequestMethodsToScopes(lnClient.GetSupportedNIP47Methods())
+	supportedScopes, err := permissions.RequestMethodsToScopes(lnClient.GetSupportedNIP47Methods())
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to get scopes from LNClient request methods")
 		return err
 	}
+	// only grant the scopes the Alby account uses, where the LNClient supports them
+	albyAccountScopes := []string{
+		constants.PAY_INVOICE_SCOPE,
+		constants.GET_BALANCE_SCOPE,
+		constants.GET_INFO_SCOPE,
+		constants.MAKE_INVOICE_SCOPE,
+		constants.LOOKUP_INVOICE_SCOPE,
+		constants.LIST_TRANSACTIONS_SCOPE,
+		constants.SIGN_MESSAGE_SCOPE,
+	}
+	scopes := slices.DeleteFunc(albyAccountScopes, func(scope string) bool {
+		return !slices.Contains(supportedScopes, scope)
+	})
 	notificationTypes := lnClient.GetSupportedNIP47NotificationTypes()
 	if len(notificationTypes) > 0 {
 		scopes = append(scopes, constants.NOTIFICATIONS_SCOPE)

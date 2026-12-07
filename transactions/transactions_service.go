@@ -60,6 +60,10 @@ const (
 // transactions from concurrent goroutines.
 var balanceValidationLock = &sync.Mutex{}
 
+// Prevent races when checking the payment hash and creating hold invoices
+// from concurrent goroutines.
+var makeHoldInvoiceLock = &sync.Mutex{}
+
 type Transaction = db.Transaction
 
 type ListTransactionsFilters struct {
@@ -259,6 +263,23 @@ func (svc *transactionsService) MakeHoldInvoice(ctx context.Context, amountMsat 
 		}
 	}
 
+	makeHoldInvoiceLock.Lock()
+	defer makeHoldInvoiceLock.Unlock()
+
+	paymentHash = strings.ToLower(paymentHash)
+	var existingTransaction db.Transaction
+	result := svc.db.Limit(1).Find(&existingTransaction, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		PaymentHash: paymentHash,
+	})
+	if result.Error != nil {
+		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to check for existing transaction")
+		return nil, result.Error
+	}
+	if result.RowsAffected > 0 {
+		return nil, errors.New("an invoice with this payment hash already exists")
+	}
+
 	lnClientTransaction, err := lnClient.MakeHoldInvoice(ctx, int64(amountMsat), description, descriptionHash, int64(expiry), paymentHash, minCltvExpiryDelta)
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to create hold invoice via LN client")
@@ -399,7 +420,7 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 
 			var expiresAt *time.Time
 			if paymentRequest.Expiry > 0 {
-				expiresAtValue := time.Now().Add(time.Duration(paymentRequest.Expiry) * time.Second)
+				expiresAtValue := time.Unix(int64(paymentRequest.CreatedAt+paymentRequest.Expiry), 0)
 				expiresAt = &expiresAtValue
 			}
 			dbTransaction = db.Transaction{
@@ -527,6 +548,20 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 	var dbTransaction db.Transaction
 
 	selfPayment := destination == lnClient.GetPubkey()
+
+	if selfPayment {
+		var existingIncomingTransaction db.Transaction
+		result := svc.db.Limit(1).Find(&existingIncomingTransaction, &db.Transaction{
+			Type:        constants.TRANSACTION_TYPE_INCOMING,
+			PaymentHash: paymentHash,
+		})
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if result.RowsAffected > 0 {
+			return nil, errors.New("payment hash is already in use")
+		}
+	}
 
 	err = func() error {
 		balanceValidationLock.Lock()
@@ -931,6 +966,13 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 			return
 		}
 
+		if dbTransaction.PaymentRequest != "" && lnClientTransaction.IsKeysend {
+			logger.Logger.WithFields(logrus.Fields{
+				"payment_hash": lnClientTransaction.PaymentHash,
+			}).Error("Ignoring received keysend for an existing invoice")
+			return
+		}
+
 		// credit what the node actually received: on JIT/LSP invoices the
 		// LSP skims its opening fee, so the received amount is below the
 		// invoice amount. Crediting the invoice amount would over-credit
@@ -1090,7 +1132,7 @@ func (svc *transactionsService) markHoldInvoiceAccepted(paymentRequest string, p
 	err := svc.db.Transaction(func(tx *gorm.DB) error {
 		// NOTE: filter by payment hash so the payment hash index is used,
 		// but also match the payment request as wrapped invoices share the same hash
-		result := tx.Where("payment_hash = ? AND payment_request = ? AND type = ? AND state = ?", paymentHash, paymentRequest, constants.TRANSACTION_TYPE_INCOMING, constants.TRANSACTION_STATE_PENDING).First(&dbTransaction)
+		result := tx.Where("payment_hash = ? AND payment_request = ? AND type = ? AND state = ? AND hold = ?", paymentHash, paymentRequest, constants.TRANSACTION_TYPE_INCOMING, constants.TRANSACTION_STATE_PENDING, true).First(&dbTransaction)
 		if result.Error != nil {
 			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 				logger.Logger.WithFields(logrus.Fields{
@@ -1464,6 +1506,9 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 }
 
 func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHash string, lnClient lnclient.LNClient, appId uint) error {
+	if paymentHash == "" {
+		return errors.New("payment hash is required")
+	}
 
 	var dbTransaction db.Transaction
 	result := svc.db.Limit(1).Find(&dbTransaction, &db.Transaction{
@@ -1472,6 +1517,11 @@ func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHa
 		PaymentHash: paymentHash,
 		AppId:       &appId,
 	})
+
+	if result.Error != nil {
+		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to query hold invoice")
+		return errors.New("failed to look up hold invoice")
+	}
 
 	if result.RowsAffected == 0 {
 		logger.Logger.WithField("payment_hash", paymentHash).Error("Failed to find accepted hold invoice")

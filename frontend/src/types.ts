@@ -1,5 +1,6 @@
 import {
   BellIcon,
+  CirclePauseIcon,
   CirclePlusIcon,
   CrownIcon,
   HandCoinsIcon,
@@ -49,6 +50,7 @@ export type Scope =
   | "get_balance"
   | "get_info"
   | "make_invoice"
+  | "hold_invoices" // used for make_hold_invoice, settle_hold_invoice, cancel_hold_invoice
   | "lookup_invoice"
   | "list_transactions"
   | "sign_message"
@@ -67,6 +69,7 @@ export const scopeIconMap: ScopeIconMap = {
   list_transactions: NotebookTabsIcon,
   lookup_invoice: SearchIcon,
   make_invoice: CirclePlusIcon,
+  hold_invoices: CirclePauseIcon,
   pay_invoice: HandCoinsIcon,
   sign_message: PenLineIcon,
   notifications: BellIcon,
@@ -87,6 +90,24 @@ export const validBudgetRenewals: BudgetRenewalType[] = [
   "never",
 ];
 
+// deliberately excludes superuser and hold_invoices, which must be granted explicitly
+export const DEFAULT_SCOPES: Scope[] = [
+  "pay_invoice",
+  "get_balance",
+  "get_info",
+  "make_invoice",
+  "lookup_invoice",
+  "list_transactions",
+  "sign_message",
+  "notifications",
+];
+
+// isolated connections do not necessarily belong to the owner,
+// therefore do not have sign_message by default
+export const ISOLATED_SCOPES: Scope[] = DEFAULT_SCOPES.filter(
+  (scope) => scope !== "sign_message"
+);
+
 // Scopes granted to a read-only connection: receive payments and view
 // balance/history, but never send/spend.
 export const READ_ONLY_SCOPES: Scope[] = [
@@ -104,6 +125,7 @@ export const scopeDescriptions: Record<Scope, string> = {
   list_transactions: "Read transaction history",
   lookup_invoice: "Lookup status of invoices",
   make_invoice: "Create invoices",
+  hold_invoices: "Create and settle hold invoices",
   pay_invoice: "Send payments",
   sign_message: "Sign messages",
   notifications: "Receive wallet notifications",
@@ -239,6 +261,7 @@ export type AutoSwapConfig = {
   balanceThresholdSat: number;
   swapAmountSat: number;
   destination: string;
+  destinationType: "" | "address" | "xpub";
 };
 
 export type SwapInfo = {

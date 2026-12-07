@@ -40,6 +40,7 @@ type Transaction struct {
 	SettledAt       *int64
 	Metadata        Metadata
 	SettleDeadline  *uint32 // block number for accepted hold invoices
+	IsKeysend       bool
 }
 
 type OnchainTransaction struct {

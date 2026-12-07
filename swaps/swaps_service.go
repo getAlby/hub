@@ -786,6 +786,9 @@ func (svc *swapsService) markSwapState(dbSwap *db.Swap, state string) {
 }
 
 func (svc *swapsService) RefundSwap(swapId, address string, enableRetries bool) error {
+	if swapId == "" {
+		return errors.New("swap ID is required")
+	}
 	if address != "" {
 		if err := svc.ValidateAddress(address); err != nil {
 			return fmt.Errorf("refund address validation failed: %w", err)

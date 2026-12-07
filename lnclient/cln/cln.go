@@ -1872,6 +1872,7 @@ func (c *CLNService) clnInvoiceToTransaction(ctx context.Context, invoice *clngr
 		Invoice:         bolt11Invoice,
 		Description:     description,
 		DescriptionHash: description_hash,
+		IsKeysend:       strings.HasPrefix(invoice.Label, "keysend-"),
 		Preimage:        hex.EncodeToString(invoice.PaymentPreimage),
 		PaymentHash:     hex.EncodeToString(invoice.PaymentHash),
 		AmountMsat:      amountMsat,

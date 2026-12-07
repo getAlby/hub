@@ -693,3 +693,39 @@ func TestSendKeysend_IsolatedAppToIsolatedApp(t *testing.T) {
 	receivedTransaction := consumedEvents[0].Properties.(*db.Transaction)
 	assert.Equal(t, incomingTransaction.ID, receivedTransaction.ID)
 }
+
+func TestSendKeysend_SelfPayment_ExistingInvoice(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	svc.LNClient.(*tests.MockLn).Pubkey = keysendDestination
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	preimage := tests.MockLNClientHoldTransaction.Preimage
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+
+	_, err = transactionsService.MakeHoldInvoice(ctx, 1000, "Hold payment test", "", 0, paymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+	require.NoError(t, err)
+
+	transaction, err := transactionsService.SendKeysend(uint64(1000), keysendDestination, []lnclient.TLVRecord{
+		{
+			Type:  CustomKeyTlvType,
+			Value: hex.EncodeToString([]byte(strconv.FormatUint(uint64(app.ID), 10))),
+		},
+	}, preimage, svc.LNClient, nil, nil)
+	assert.Error(t, err)
+	assert.Nil(t, transaction)
+
+	var transactions []db.Transaction
+	err = svc.DB.Find(&transactions).Error
+	require.NoError(t, err)
+	require.Len(t, transactions, 1)
+	assert.Equal(t, constants.TRANSACTION_TYPE_INCOMING, transactions[0].Type)
+	assert.Equal(t, constants.TRANSACTION_STATE_PENDING, transactions[0].State)
+}

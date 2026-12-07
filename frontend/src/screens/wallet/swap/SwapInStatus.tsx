@@ -1,4 +1,6 @@
+import { Invoice } from "@getalby/lightning-tools/bolt11";
 import {
+  AlertTriangleIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleHelpIcon,
@@ -6,7 +8,8 @@ import {
   CopyIcon,
   ExternalLinkIcon,
 } from "lucide-react";
-import { useParams, useSearchParams } from "react-router";
+import React from "react";
+import { Link, useParams, useSearchParams } from "react-router";
 import AppHeader from "src/components/AppHeader";
 import ExternalLink from "src/components/ExternalLink";
 import { FormattedBitcoinAmount } from "src/components/FormattedBitcoinAmount";
@@ -14,6 +17,7 @@ import FormattedFiatAmount from "src/components/FormattedFiatAmount";
 import Loading from "src/components/Loading";
 import LottieLoading from "src/components/LottieLoading";
 import QRCode from "src/components/QRCode";
+import { Alert, AlertDescription, AlertTitle } from "src/components/ui/alert";
 import { Button } from "src/components/ui/button";
 import {
   Card,
@@ -29,17 +33,53 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "src/components/ui/tooltip";
+import { useBalances } from "src/hooks/useBalances";
+import { useChannels } from "src/hooks/useChannels";
 import { useInfo } from "src/hooks/useInfo";
+import { useMempoolApi } from "src/hooks/useMempoolApi";
 import { useSwap } from "src/hooks/useSwaps";
 import { useSyncWallet } from "src/hooks/useSyncWallet";
 import { copyToClipboard } from "src/lib/clipboard";
 import { SwapIn } from "src/types";
+
+const LIGHTNING_PAYMENT_DELAYED_MS = 5 * 60 * 1000;
+const SWAPS_GUIDE_URL =
+  "https://guides.getalby.com/user-guide/alby-hub/wallet/swaps";
 
 export default function SwapInStatus() {
   const { data: info } = useInfo();
   useSyncWallet(); // ensure funds show up on node page after swap completes
   const { swapId } = useParams() as { swapId: string };
   const { data: swap } = useSwap<SwapIn>(swapId, true);
+  const { data: balances } = useBalances(true);
+  const { data: channels } = useChannels(true);
+  const { data: lockupTxStatus } = useMempoolApi<{
+    confirmed: boolean;
+    block_time?: number;
+  }>(
+    swap?.state === "PENDING" && swap.lockupTxId
+      ? `/tx/${swap.lockupTxId}/status`
+      : undefined,
+    60_000
+  );
+  const lockupConfirmedAt = lockupTxStatus?.confirmed
+    ? lockupTxStatus.block_time
+    : undefined;
+  const [isLightningPaymentDelayed, setLightningPaymentDelayed] =
+    React.useState(false);
+  React.useEffect(() => {
+    if (!lockupConfirmedAt) {
+      return;
+    }
+    const timeout = setTimeout(
+      () => setLightningPaymentDelayed(true),
+      Math.max(
+        lockupConfirmedAt * 1000 + LIGHTNING_PAYMENT_DELAYED_MS - Date.now(),
+        0
+      )
+    );
+    return () => clearTimeout(timeout);
+  }, [lockupConfirmedAt]);
 
   const [searchParams] = useSearchParams();
 
@@ -62,12 +102,21 @@ export default function SwapInStatus() {
   };
 
   const swapStatus = swap.state;
+  const isWaitingForLightningPayment =
+    swapStatus === "PENDING" && !!lockupTxStatus?.confirmed;
+  const receiveAmountSat = new Invoice({ pr: swap.invoice }).satoshi;
+  const hasLowReceivingCapacity =
+    !!balances && balances.lightning.totalReceivableSat < receiveAmountSat;
+  const offlineChannelsCount =
+    channels?.filter((channel) => channel.status === "offline").length ?? 0;
   const statusText = {
     SUCCESS: "Swap Successful",
     FAILED: "Swap Failed",
     REFUNDED: "Swap Refunded",
     PENDING: swap.lockupTxId
-      ? "Waiting for confirmation"
+      ? isWaitingForLightningPayment
+        ? "Waiting for lightning payment"
+        : "Waiting for confirmation"
       : isInternalSwap
         ? "Depositing on-chain funds"
         : "Waiting for deposit",
@@ -167,6 +216,46 @@ export default function SwapInStatus() {
                 )}
               </>
             )}
+            {isWaitingForLightningPayment && hasLowReceivingCapacity && (
+              <Alert variant="warning">
+                <AlertTriangleIcon className="h-4 w-4" />
+                <AlertTitle>Not enough receiving capacity</AlertTitle>
+                <AlertDescription className="inline">
+                  This swap needs{" "}
+                  <FormattedBitcoinAmount
+                    amountMsat={receiveAmountSat * 1000}
+                  />{" "}
+                  of receiving capacity.{" "}
+                  <Link className="underline" to="/channels/incoming">
+                    Increase your receiving capacity
+                  </Link>{" "}
+                  before the swap expires.
+                  {offlineChannelsCount > 0 && (
+                    <>
+                      {" "}
+                      Note: you have {offlineChannelsCount} offline{" "}
+                      {offlineChannelsCount === 1 ? "channel" : "channels"}.
+                    </>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            {isWaitingForLightningPayment &&
+              !hasLowReceivingCapacity &&
+              isLightningPaymentDelayed && (
+                <Alert variant="warning">
+                  <AlertTriangleIcon className="h-4 w-4" />
+                  <AlertTitle>Lightning payment is taking longer</AlertTitle>
+                  <AlertDescription className="inline">
+                    Check the{" "}
+                    <ExternalLink to={SWAPS_GUIDE_URL} className="underline">
+                      swaps guide
+                    </ExternalLink>{" "}
+                    to contact the swap provider with your swap ID. If the swap
+                    expires, your deposit is refunded.
+                  </AlertDescription>
+                </Alert>
+              )}
             {/* We only show status screen once bitcoin is locked up */}
             {swap.lockupTxId ? (
               <div className="flex flex-col justify-start gap-2 w-full mt-2">
@@ -192,7 +281,29 @@ export default function SwapInStatus() {
                     <Divider color="border-green-600 dark:border-emerald-500" />
                   </>
                 )}
-                {swapStatus === "PENDING" && (
+                {isWaitingForLightningPayment && (
+                  <>
+                    <div className="flex items-center text-muted-foreground text-sm">
+                      <Loading className="w-5 h-5 mr-2" />
+                      <p>Waiting for lightning payment...</p>
+                    </div>
+                    <Divider color="border-green-600 dark:border-emerald-500" />
+                    <div className="flex items-center text-muted-foreground text-sm">
+                      <CircleCheckIcon className="w-5 h-5 mr-2 text-green-600 dark:text-emerald-500" />
+                      <div className="flex items-center gap-2">
+                        <p>On-chain deposit confirmed</p>
+                        <ExternalLink
+                          to={`${info?.mempoolUrl}/tx/${swap.lockupTxId}`}
+                          className="flex items-center underline text-foreground"
+                        >
+                          View
+                        </ExternalLink>
+                      </div>
+                    </div>
+                    <Divider color="border-green-600 dark:border-emerald-500" />
+                  </>
+                )}
+                {swapStatus === "PENDING" && !isWaitingForLightningPayment && (
                   <>
                     <div className="flex items-center text-muted-foreground text-sm">
                       <Loading className="w-5 h-5 mr-2" />

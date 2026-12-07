@@ -1606,6 +1606,7 @@ func (ls *LDKService) ldkPaymentToTransaction(payment *ldk_node.PaymentDetails) 
 		DescriptionHash: descriptionHash,
 		ExpiresAt:       expiresAt,
 		Metadata:        metadata,
+		IsKeysend:       isSpontaneousPaymentKind,
 	}, nil
 }
 

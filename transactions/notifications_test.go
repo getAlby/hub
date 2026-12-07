@@ -52,6 +52,47 @@ func TestNotifications_ReceivedKnownPayment(t *testing.T) {
 	assert.Equal(t, int64(1), result.RowsAffected)
 }
 
+func TestNotifications_ReceivedKnownPaymentWithoutInvoice(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	svc.DB.Create(&db.Transaction{
+		State:          constants.TRANSACTION_STATE_PENDING,
+		Type:           constants.TRANSACTION_TYPE_INCOMING,
+		PaymentRequest: tests.MockLNClientTransaction.Invoice,
+		PaymentHash:    tests.MockLNClientTransaction.PaymentHash,
+		AmountMsat:     123000,
+	})
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	// a JIT channel payment is reported without the invoice
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event: "nwc_lnclient_payment_received",
+		Properties: &lnclient.Transaction{
+			Type:         "incoming",
+			Preimage:     tests.MockLNClientTransaction.Preimage,
+			PaymentHash:  tests.MockLNClientTransaction.PaymentHash,
+			AmountMsat:   120000,
+			FeesPaidMsat: 3000,
+			SettledAt:    &tests.MockTimeUnix,
+			Metadata:     map[string]interface{}{},
+		},
+	}, map[string]interface{}{})
+
+	incomingTransaction, err := transactionsService.LookupTransaction(ctx, tests.MockLNClientTransaction.PaymentHash, nil, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, incomingTransaction.State)
+	assert.Equal(t, uint64(123000), incomingTransaction.AmountMsat)
+
+	transactions := []db.Transaction{}
+	result := svc.DB.Find(&transactions)
+	assert.Equal(t, int64(1), result.RowsAffected)
+}
+
 func TestNotifications_ReceivedUnknownPayment(t *testing.T) {
 	ctx := context.TODO()
 

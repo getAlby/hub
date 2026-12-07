@@ -208,6 +208,7 @@ type GetAutoSwapConfigResponse struct {
 	SwapAmount          uint64 `json:"swapAmount"` // deprecated
 	SwapAmountSat       uint64 `json:"swapAmountSat"`
 	Destination         string `json:"destination"`
+	DestinationType     string `json:"destinationType"`
 }
 
 type SwapInfoResponse struct {
