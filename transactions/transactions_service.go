@@ -60,6 +60,10 @@ const (
 // transactions from concurrent goroutines.
 var balanceValidationLock = &sync.Mutex{}
 
+// Prevent races when checking the payment hash and creating hold invoices
+// from concurrent goroutines.
+var makeHoldInvoiceLock = &sync.Mutex{}
+
 type Transaction = db.Transaction
 
 type ListTransactionsFilters struct {
@@ -257,6 +261,25 @@ func (svc *transactionsService) MakeHoldInvoice(ctx context.Context, amountMsat 
 		if len(metadataBytes) > constants.INVOICE_METADATA_MAX_LENGTH {
 			return nil, fmt.Errorf("encoded invoice metadata provided is too large. Limit: %d Received: %d", constants.INVOICE_METADATA_MAX_LENGTH, len(metadataBytes))
 		}
+	}
+
+	makeHoldInvoiceLock.Lock()
+	defer makeHoldInvoiceLock.Unlock()
+
+	paymentHash = strings.ToLower(paymentHash)
+	// NOTE: a hold invoice may share its payment hash with a standard invoice (wrapped invoice)
+	var existingHoldInvoice db.Transaction
+	result := svc.db.Limit(1).Find(&existingHoldInvoice, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		PaymentHash: paymentHash,
+		Hold:        true,
+	})
+	if result.Error != nil {
+		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to check for existing hold invoice")
+		return nil, result.Error
+	}
+	if result.RowsAffected > 0 {
+		return nil, errors.New("a hold invoice with this payment hash already exists")
 	}
 
 	lnClientTransaction, err := lnClient.MakeHoldInvoice(ctx, int64(amountMsat), description, descriptionHash, int64(expiry), paymentHash, minCltvExpiryDelta)
