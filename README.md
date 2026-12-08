@@ -9,7 +9,7 @@ Connect apps like [Damus](https://damus.io/) or [Amethyst](https://linktr.ee/ame
 
 The application can run in two modes:
 
-- Desktop (Wails app): Mac (arm64), Windows (amd64), Linux (amd64)
+- Desktop (Wails app): Mac (arm64), Windows (amd64), Linux (amd64, Ubuntu 24.04 or newer)
 - HTTP (Web app): Docker, Linux (amd64), Mac (arm64)
 
 Ideally the app runs 24/7 (on a node, VPS or always-online desktop/laptop machine) so it can be connected to a lightning address and receive online payments.
