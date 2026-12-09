@@ -1196,6 +1196,11 @@ func (svc *transactionsService) interceptSelfHoldPayment(paymentRequest string, 
 }
 
 func (svc *transactionsService) validateCanPay(tx *gorm.DB, appId *uint, amountMsat uint64, description string, selfPayment bool) error {
+	// no payment can exceed the total bitcoin supply
+	if amountMsat > constants.MAX_PAYMENT_AMOUNT_MSAT {
+		return errors.New("the amount is too large")
+	}
+
 	amountWithFeeReserveMsat := amountMsat
 	if !selfPayment {
 		amountWithFeeReserveMsat += CalculateFeeReserveMsat(amountMsat)
@@ -1255,7 +1260,9 @@ func (svc *transactionsService) validateCanPay(tx *gorm.DB, appId *uint, amountM
 			if err != nil {
 				return fmt.Errorf("failed to calculate budget usage for app: %w", err)
 			}
-			if int(amountWithFeeReserveMsat/1000) > appPermission.MaxAmountSat-int(budgetUsageMsat/1000) {
+			// compare in msats rather than rounding to sats
+			maxAmountMsat := uint64(appPermission.MaxAmountSat) * 1000
+			if budgetUsageMsat+amountWithFeeReserveMsat > maxAmountMsat {
 				message := NewQuotaExceededError().Error()
 				if description != "" {
 					message += " " + description

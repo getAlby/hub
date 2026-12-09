@@ -77,6 +77,7 @@ function RecentlyUsedAppRow({ app }: { app: App }) {
               {latestTransaction.type === "outgoing" ? "-" : "+"}
               <FormattedBitcoinAmount
                 amountMsat={latestTransaction.amountMsat}
+                roundUp={latestTransaction.type === "outgoing"}
               />
             </span>
           )}
