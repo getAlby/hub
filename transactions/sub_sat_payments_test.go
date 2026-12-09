@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
+	decodepay "github.com/nbd-wtf/ln-decodepay"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -41,6 +43,102 @@ func TestSendPaymentSync_IsolatedApp_SubSatAmount_ReducesBalance(t *testing.T) {
 	assert.Equal(t, int64(100_000-subSatAmountMsat-transaction.FeeMsat), balanceMsat)
 	// in whole sats the sub-wallet has at least 1 sat less
 	assert.LessOrEqual(t, balanceMsat/1000, int64(99))
+}
+
+func TestMockSubSatInvoice(t *testing.T) {
+	paymentRequest, err := decodepay.Decodepay(tests.MockSubSatInvoice)
+	require.NoError(t, err)
+
+	assert.Equal(t, int64(subSatAmountMsat), paymentRequest.MSatoshi)
+	assert.Equal(t, tests.MockSubSatPaymentHash, paymentRequest.PaymentHash)
+	// the invoice must stay payable for the lifetime of these tests
+	expiresAt := time.Unix(int64(paymentRequest.CreatedAt+paymentRequest.Expiry), 0)
+	assert.True(t, expiresAt.After(time.Date(2120, time.January, 1, 0, 0, 0, 0, time.UTC)))
+}
+
+func TestSendPaymentSync_IsolatedApp_SubSatInvoice_ReducesBalance(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app := createSubSatTestApp(t, svc, true, 0)
+	fundSubSatTestApp(t, svc, app, 100_000)
+
+	dbRequestEvent := createSubSatTestRequestEvent(t, svc)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendPaymentSync(tests.MockSubSatInvoice, nil, nil, svc.LNClient, &app.ID, &dbRequestEvent.ID)
+	require.NoError(t, err)
+
+	// the exact amount is recorded, never rounded down to 0
+	assert.Equal(t, subSatAmountMsat, transaction.AmountMsat)
+	assert.Equal(t, tests.MockSubSatPaymentHash, transaction.PaymentHash)
+	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, transaction.State)
+	assert.Zero(t, transaction.FeeReserveMsat)
+
+	balanceMsat, err := queries.GetIsolatedBalanceMsat(svc.DB, app.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(100_000-subSatAmountMsat-transaction.FeeMsat), balanceMsat)
+	// in whole sats the sub-wallet has at least 1 sat less
+	assert.LessOrEqual(t, balanceMsat/1000, int64(99))
+}
+
+func TestSendPaymentSync_IsolatedApp_SubSatInvoice_BalanceInsufficient(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app := createSubSatTestApp(t, svc, true, 0)
+	// 1 msat short of the 900 msat invoice + 10 sat fee reserve
+	fundSubSatTestApp(t, svc, app, 10_899)
+
+	dbRequestEvent := createSubSatTestRequestEvent(t, svc)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendPaymentSync(tests.MockSubSatInvoice, nil, nil, svc.LNClient, &app.ID, &dbRequestEvent.ID)
+
+	assert.ErrorIs(t, err, NewInsufficientBalanceError())
+	assert.Nil(t, transaction)
+}
+
+func TestSendPaymentSync_App_SubSatInvoice_BudgetExceeded(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	// 10 sats covers the fee reserve but not the extra 900 msat
+	app := createSubSatTestApp(t, svc, false, 10)
+
+	dbRequestEvent := createSubSatTestRequestEvent(t, svc)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendPaymentSync(tests.MockSubSatInvoice, nil, nil, svc.LNClient, &app.ID, &dbRequestEvent.ID)
+
+	assert.ErrorIs(t, err, NewQuotaExceededError())
+	assert.Nil(t, transaction)
+}
+
+func TestSendPaymentSync_App_SubSatInvoice_BudgetNotExceeded(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	// fee reserve (10 sats) + 900 msat fits in 11 sats
+	app := createSubSatTestApp(t, svc, false, 11)
+
+	dbRequestEvent := createSubSatTestRequestEvent(t, svc)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendPaymentSync(tests.MockSubSatInvoice, nil, nil, svc.LNClient, &app.ID, &dbRequestEvent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, subSatAmountMsat, transaction.AmountMsat)
+
+	appPermission := db.AppPermission{}
+	err = svc.DB.First(&appPermission, &db.AppPermission{AppId: app.ID, Scope: constants.PAY_INVOICE_SCOPE}).Error
+	require.NoError(t, err)
+	budgetUsageMsat, err := queries.GetBudgetUsageMsat(svc.DB, &appPermission)
+	require.NoError(t, err)
+	assert.Equal(t, subSatAmountMsat+transaction.FeeMsat, budgetUsageMsat)
 }
 
 func TestSendKeysend_IsolatedApp_SubSatAmount_ReducesBalance(t *testing.T) {
