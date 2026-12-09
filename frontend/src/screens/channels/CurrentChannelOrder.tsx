@@ -568,6 +568,23 @@ function PayLightningChannelOrder({ order }: { order: NewChannelOrder }) {
 
   useWaitForNewChannel();
 
+  // Poll for external payment of LSPS1 invoice
+  React.useEffect(() => {
+    if (!lspOrderResponse?.invoice) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const tx = await request<any>(`/api/payments/${lspOrderResponse.invoice}`);
+        if (tx?.state === "settled" || tx?.status === "settled") {
+          useChannelOrderStore.getState().updateOrder({ status: "paid" });
+          toast("Channel payment detected");
+        }
+      } catch {}
+    }, 5000);
+
+    return () => clearInterval(interval);
+  }, [lspOrderResponse?.invoice]);
+
   React.useEffect(() => {
     if (!channels) {
       return;

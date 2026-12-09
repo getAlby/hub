@@ -189,8 +189,8 @@ func NewLDKService(ctx context.Context, cfg config.Config, eventPublisher events
 		case "signet":
 			// Megalith LSP 2 (Mutinynet)
 			liquiditySourceLsps2 = "03e30fda71887a916ef5548a4d02b06fe04aaa1a8de9e24134ce7f139cf79d7579@64.23.192.68:9736"
-		case "bitcoin":
-			// Megalith LSP 2
+		case "bitcoin", "testnet", "testnet3":
+			// Megalith LSP 2 (the same node also serves LSPS2 on testnet3)
 			liquiditySourceLsps2 = "034066e29e402d9cf55af1ae1026cc5adf92eed1e0e421785442f53717ad1453b0@64.23.159.177:9735"
 		}
 	}
@@ -201,16 +201,7 @@ func NewLDKService(ctx context.Context, cfg config.Config, eventPublisher events
 		builder.SetLiquiditySourceLsps2(lsps2Pubkey, lsps2Address, nil)
 	}
 
-	switch network {
-	case "signet":
-		builder.SetNetwork(ldk_node.NetworkSignet)
-	case "regtest":
-		builder.SetNetwork(ldk_node.NetworkRegtest)
-	case "testnet":
-		builder.SetNetwork(ldk_node.NetworkSignet)
-	default:
-		builder.SetNetwork(ldk_node.NetworkBitcoin)
-	}
+	builder.SetNetwork(ldkNetwork(network))
 
 	var chainSource string
 	if cfg.GetEnv().BitcoindRpcHost != "" {
@@ -766,7 +757,9 @@ func (ls *LDKService) SendKeysend(amountMsat uint64, destination string, custom_
 					"fee":      feeMsat,
 				}).Info("Successful keysend payment")
 				return &lnclient.PayKeysendResponse{
-					FeeMsat: feeMsat,
+					FeeMsat:     feeMsat,
+					Preimage:    preimage,
+					PaymentHash: paymentHash,
 				}, nil
 			}
 			if isEventPaymentFailedEvent && eventPaymentFailed.PaymentHash != nil && *eventPaymentFailed.PaymentHash == paymentHash {
@@ -1769,7 +1762,7 @@ func (ls *LDKService) handleLdkEvent(event *ldk_node.Event) {
 				if details.ChannelId == eventType.ChannelId {
 					fundingTxId = details.FundingTxId
 					fundingTxVout = details.FundingTxVout
-					fundingTxUrl = fmt.Sprintf("https://mempool.space/tx/%s#flow=&vout=%d", fundingTxId, fundingTxVout)
+					fundingTxUrl = fmt.Sprintf("%s/tx/%s#flow=&vout=%d", ls.cfg.GetMempoolUrl(), fundingTxId, fundingTxVout)
 					pendingBalance += details.AmountSat
 				}
 			}
@@ -1777,7 +1770,7 @@ func (ls *LDKService) handleLdkEvent(event *ldk_node.Event) {
 				if details.ChannelId == eventType.ChannelId {
 					fundingTxId = details.FundingTxId
 					fundingTxVout = details.FundingTxVout
-					fundingTxUrl = fmt.Sprintf("https://mempool.space/tx/%s#flow=&vout=%d", fundingTxId, fundingTxVout)
+					fundingTxUrl = fmt.Sprintf("%s/tx/%s#flow=&vout=%d", ls.cfg.GetMempoolUrl(), fundingTxId, fundingTxVout)
 					pendingBalance += details.AmountSat
 				}
 			}
@@ -2975,4 +2968,20 @@ func parseLiquiditySourceLsps2(lsps2Address string) (pubkey string, address stri
 	}
 
 	return pubkey, address
+}
+
+// ldkNetwork maps the hub NETWORK value to an LDK network. "testnet" is
+// testnet3 (matching the README's testnet settings and the hub's own chain
+// params); mutinynet is configured as "signet".
+func ldkNetwork(network string) ldk_node.Network {
+	switch network {
+	case "signet":
+		return ldk_node.NetworkSignet
+	case "regtest":
+		return ldk_node.NetworkRegtest
+	case "testnet", "testnet3":
+		return ldk_node.NetworkTestnet
+	default:
+		return ldk_node.NetworkBitcoin
+	}
 }

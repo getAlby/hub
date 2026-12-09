@@ -63,6 +63,22 @@ func TestUseExistingMnemonic(t *testing.T) {
 	assert.Equal(t, "dd9e304d24f29f3481d5cf18a76c85ca3e95931aee3c997a27f267e975e72976", appWalletPubkey)
 }
 
+func TestInit_InvalidStoredMnemonic(t *testing.T) {
+	logger.Init(strconv.Itoa(int(logrus.DebugLevel)))
+	gormDb, err := db.NewDB(t)
+	require.NoError(t, err)
+	defer db.CloseDB(gormDb)
+
+	unlockPassword := "123"
+	cfg, err := config.NewConfig(&config.AppConfig{}, gormDb)
+	require.NoError(t, err)
+	require.NoError(t, cfg.SetUpdate("Mnemonic", "not a valid bip39 mnemonic", unlockPassword))
+
+	keys := NewKeys()
+	err = keys.Init(cfg, unlockPassword)
+	require.ErrorContains(t, err, "invalid stored recovery phrase")
+}
+
 func TestGenerateNewMnemonic(t *testing.T) {
 	logger.Init(strconv.Itoa(int(logrus.DebugLevel)))
 	gormDb, err := db.NewDB(t)

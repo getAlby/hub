@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/getAlby/hub/db/queries"
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
+	"github.com/getAlby/hub/lnclient/greenlight"
 	"github.com/getAlby/hub/logger"
 	permissions "github.com/getAlby/hub/nip47/permissions"
 	"github.com/getAlby/hub/service"
@@ -58,6 +60,10 @@ type api struct {
 	// set after a migration file is created; the hub is halted at that point
 	// and the frontend should keep showing the migration success page
 	nodeMigrationFileCreated atomic.Bool
+
+	greenlightCertStatusMu sync.Mutex
+	greenlightCertUploadMu sync.Mutex
+	greenlightCertStatus   GreenlightCertStatus
 }
 
 func NewAPI(svc service.Service, gormDB *gorm.DB, config config.Config, keys keys.Keys, albySvc alby.AlbyService, albyOAuthSvc alby.AlbyOAuthService, eventPublisher events.EventPublisher) *api {
@@ -1518,7 +1524,7 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	if swapsService := api.svc.GetSwapsService(); swapsService != nil {
 		info.SwapApiUrl = swapsService.GetApiUrl()
 	}
-	info.SupportsBolt12 = backendType == config.LDKBackendType || backendType == config.CLNBackendType
+	info.SupportsBolt12 = backendType == config.LDKBackendType || backendType == config.CLNBackendType || backendType == config.GreenlightBackendType
 	info.AutoUnlockPasswordEnabled = autoUnlockPassword != ""
 	info.AutoUnlockPasswordSupported = api.cfg.GetEnv().IsDefaultClientId()
 	info.Relays = []InfoResponseRelay{}
@@ -1540,29 +1546,37 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	info.AlbyUserIdentifier = albyUserIdentifier
 
 	if lnClient != nil {
-		nodeInfo, err := lnClient.GetInfo(ctx)
+		// bounded: /api/info must answer even when a remote node is frozen
+		infoCtx, infoCancel := context.WithTimeout(ctx, 5*time.Second)
+		nodeInfo, err := lnClient.GetInfo(infoCtx)
+		infoCancel()
 		if err != nil {
 			logger.Logger.WithError(err).Error("Failed to get nodeInfo")
-			return nil, err
+			nodeInfo = &lnclient.NodeInfo{Network: api.cfg.GetNetwork()}
 		}
 
 		info.Network = nodeInfo.Network
-		if backendType == config.LDKBackendType {
-			// Only LDK supports this right now. Using a local interface here
-			// so we don't have to bloat the main LNClient interface for everyone else.
-			type chainSourceProvider interface {
-				GetChainDataSource() (string, string)
-			}
-			type lsps2SourceProvider interface {
-				GetLiquiditySourceLsps2() string
-			}
+		// Optional capability interfaces: any backend that can describe its
+		// chain source or JIT liquidity source can fill these fields.
+		type chainSourceProvider interface {
+			GetChainDataSource() (string, string)
+		}
+		type lsps2SourceProvider interface {
+			GetLiquiditySourceLsps2() string
+		}
 
-			if ldkService, ok := lnClient.(chainSourceProvider); ok {
-				info.ChainDataSourceType, info.ChainDataSourceAddress = ldkService.GetChainDataSource()
-			}
-			if ldkService, ok := lnClient.(lsps2SourceProvider); ok {
-				info.JitChannelsLiquiditySource = ldkService.GetLiquiditySourceLsps2()
-			}
+		if provider, ok := lnClient.(chainSourceProvider); ok {
+			info.ChainDataSourceType, info.ChainDataSourceAddress = provider.GetChainDataSource()
+		}
+		if provider, ok := lnClient.(lsps2SourceProvider); ok {
+			info.JitChannelsLiquiditySource = provider.GetLiquiditySourceLsps2()
+		}
+
+		// Backends without their own chain-source provider (Greenlight, etc.)
+		// still have a Hub-level chain data source. Report it from the same
+		// config LDK uses so About shows the same shape for every backend.
+		if info.ChainDataSourceType == "" {
+			info.ChainDataSourceType, info.ChainDataSourceAddress = chainDataSourceFromEnv(api.cfg.GetEnv())
 		}
 	}
 
@@ -1573,18 +1587,52 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	return &info, nil
 }
 
+// chainDataSourceFromEnv mirrors LDK's priority order (bitcoind, esplora,
+// electrum) for backends that don't expose a provider. Credentials are stripped
+// from the endpoint before it is shown in About.
+func chainDataSourceFromEnv(env *config.AppConfig) (string, string) {
+	clean := func(endpoint, defaultPort string) string {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Host == "" {
+			u, err = url.Parse("//" + endpoint)
+		}
+		if err != nil || u.Hostname() == "" {
+			return endpoint
+		}
+		u.User = nil
+		host := u.Hostname()
+		port := u.Port()
+		if port == "" {
+			port = defaultPort
+		}
+		if port != "" {
+			u.Host = host + ":" + port
+		} else {
+			u.Host = host
+		}
+		return u.String()
+	}
+
+	switch {
+	case env.BitcoindRpcHost != "":
+		return "bitcoind", clean(env.BitcoindRpcHost, env.BitcoindRpcPort)
+	case env.EsploraServer != "":
+		return "esplora", clean(env.EsploraServer, "")
+	case env.ElectrumServer != "":
+		return "electrum", clean(env.ElectrumServer, "")
+	default:
+		return "", ""
+	}
+}
+
 func (api *api) GetJitChannelsInfo() (*JitChannelsInfoResponse, error) {
 	info := &JitChannelsInfoResponse{}
 
-	backendType, err := api.cfg.Get("LNBackendType", "")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get LN backend type: %w", err)
-	}
 	jitChannelsEnabled, err := api.cfg.Get("JitChannelsEnabled", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT channels enabled setting: %w", err)
 	}
-	if backendType != config.LDKBackendType || jitChannelsEnabled == "false" {
+	if jitChannelsEnabled == "false" {
 		return info, nil
 	}
 
@@ -1596,12 +1644,12 @@ func (api *api) GetJitChannelsInfo() (*JitChannelsInfoResponse, error) {
 	type lsps2PaymentSizeRangeProvider interface {
 		GetLiquiditySourceLsps2PaymentSizeRangeMsat() (*uint64, *uint64)
 	}
-	ldkService, ok := lnClient.(lsps2PaymentSizeRangeProvider)
+	provider, ok := lnClient.(lsps2PaymentSizeRangeProvider)
 	if !ok {
 		return info, nil
 	}
 
-	info.MinPaymentSizeMsat, info.MaxPaymentSizeMsat = ldkService.GetLiquiditySourceLsps2PaymentSizeRangeMsat()
+	info.MinPaymentSizeMsat, info.MaxPaymentSizeMsat = provider.GetLiquiditySourceLsps2PaymentSizeRangeMsat()
 	return info, nil
 }
 
@@ -1725,6 +1773,19 @@ func (api *api) Setup(ctx context.Context, setupRequest *SetupRequest) error {
 	})
 }
 
+// requireGreenlightCertForSetup enforces server side what the onboarding UI
+// enforces client side. Without this check /api/setup could be called directly
+// and leave a Greenlight hub that cannot provision on startup.
+func requireGreenlightCertForSetup(backendType, crt, key string) error {
+	if backendType != config.GreenlightBackendType {
+		return nil
+	}
+	if strings.TrimSpace(crt) == "" || strings.TrimSpace(key) == "" {
+		return errors.New("greenlight setup requires a developer certificate")
+	}
+	return nil
+}
+
 func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) error {
 	info, err := api.GetInfo(ctx)
 	if err != nil {
@@ -1738,6 +1799,20 @@ func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) e
 
 	if setupRequest.UnlockPassword == "" {
 		return errors.New("no unlock password provided")
+	}
+
+	if setupRequest.LNBackendType == config.GreenlightBackendType {
+		crt, _ := api.cfg.Get("GreenlightNobodyCrt", setupRequest.UnlockPassword)
+		key, _ := api.cfg.Get("GreenlightNobodyKey", setupRequest.UnlockPassword)
+		if strings.TrimSpace(crt) == "" {
+			crt = os.Getenv("GL_NOBODY_CRT")
+		}
+		if strings.TrimSpace(key) == "" {
+			key = os.Getenv("GL_NOBODY_KEY")
+		}
+		if err := requireGreenlightCertForSetup(setupRequest.LNBackendType, crt, key); err != nil {
+			return err
+		}
 	}
 
 	// Bark and Cashu both store wallet state on local disk, so they cannot
@@ -1773,10 +1848,24 @@ func (api *api) setupInternal(ctx context.Context, setupRequest *SetupRequest) e
 		}
 	}
 	if setupRequest.Mnemonic != "" {
-		err = api.cfg.SetUpdate("Mnemonic", setupRequest.Mnemonic, setupRequest.UnlockPassword)
+		mnemonic := utils.CanonicalMnemonic(setupRequest.Mnemonic)
+		err = api.cfg.SetUpdate("Mnemonic", mnemonic, setupRequest.UnlockPassword)
 		if err != nil {
 			logger.Logger.WithError(err).Error("Failed to save encrypted mnemonic")
 			return err
+		}
+		// Product path: materialize hsm_secret into the hub data dir at setup
+		// so unlock can start the supervised signer without guessing a path.
+		if setupRequest.LNBackendType == config.GreenlightBackendType {
+			seed, seedErr := greenlight.MnemonicToSeed32(mnemonic)
+			if seedErr != nil {
+				return seedErr
+			}
+			glDir := filepath.Join(api.cfg.GetEnv().Workdir, "greenlight")
+			if err = greenlight.WriteSeedFile(glDir, seed); err != nil {
+				logger.Logger.WithError(err).Error("Failed to write greenlight hsm_secret")
+				return err
+			}
 		}
 	}
 	if setupRequest.LNDAddress != "" {

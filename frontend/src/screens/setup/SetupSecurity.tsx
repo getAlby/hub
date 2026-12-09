@@ -148,6 +148,17 @@ export function SetupSecurity() {
                 choose the LDK node type.
               </span>
             </div>
+          ) : store.nodeInfo.backendType === "GREENLIGHT" ? (
+            <div className="flex gap-3 items-center">
+              <div className="shrink-0">
+                <ShieldAlertIcon className="size-6" />
+              </div>
+              <span className="text-sm text-muted-foreground">
+                Greenlight runs the node in Blockstream's cloud. Keep this
+                machine online and unlocked so the local signer can approve
+                payments.
+              </span>
+            </div>
           ) : store.hasImportedMnemonic &&
             store.nodeInfo.backendType === "LDK" ? (
             <div className="flex gap-3 items-center">

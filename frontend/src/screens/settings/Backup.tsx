@@ -110,11 +110,24 @@ export default function Backup() {
               <div>
                 <h3 className="text-lg font-medium">Recovery Phrase</h3>
                 <p className="text-sm text-muted-foreground">
-                  Your recovery phrase is a group of 12 random words that back
-                  up your wallet{" "}
-                  {info?.backendType === "LDK" ? "on-chain balance" : "balance"}
-                  . Using them is the only way to recover access to your wallet
-                  on another machine or when you lose your unlock password.
+                  {info?.backendType === "GREENLIGHT" ? (
+                    <>
+                      Your 12-word phrase and Greenlight developer certificate
+                      restore access to your node. Use the Hub backup file to
+                      restore apps and settings. Keep all of them safe.
+                    </>
+                  ) : (
+                    <>
+                      Your recovery phrase is a group of 12 random words that
+                      back up your wallet{" "}
+                      {info?.backendType === "LDK"
+                        ? "on-chain balance"
+                        : "balance"}
+                      . Using them is the only way to recover access to your
+                      wallet on another machine or when you lose your unlock
+                      password.
+                    </>
+                  )}
                 </p>
               </div>
               <Alert variant="destructive">
@@ -174,7 +187,10 @@ export default function Backup() {
           </>
         )}
 
-        {hasChannelManagement && (
+        {hasChannelManagement && info?.backendType === "GREENLIGHT" && (
+          <GreenlightChannelBackup />
+        )}
+        {hasChannelManagement && info?.backendType !== "GREENLIGHT" && (
           <div className="flex flex-col gap-8">
             <div>
               <h3 className="text-lg font-medium">Channels Backup</h3>
@@ -291,6 +307,32 @@ export default function Backup() {
         )}
       </div>
     </>
+  );
+}
+
+function GreenlightChannelBackup() {
+  return (
+    <div className="flex flex-col gap-8">
+      <div>
+        <h3 className="text-lg font-medium">Channels Backup</h3>
+        <p className="text-sm text-muted-foreground">
+          Greenlight keeps channels on its hosted node. The local signer writes{" "}
+          <code className="text-xs">backup.json</code> when a channel opens, and
+          the Hub backup includes it.
+        </p>
+      </div>
+
+      <div>
+        <div className="flex gap-2 mb-1 items-center">
+          <h3 className="text-sm font-medium">Static channel backup</h3>
+          <Badge variant={"positive"}>Included in Hub backup</Badge>
+        </div>
+        <p className="text-sm text-muted-foreground mb-4">
+          There is no VSS or dynamic channel backup. Use a Hub backup when you
+          move devices, and run only one Hub per Greenlight node.
+        </p>
+      </div>
+    </div>
   );
 }
 

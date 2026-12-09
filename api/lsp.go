@@ -99,6 +99,20 @@ func (api *api) RequestLSPOrder(ctx context.Context, request *LSPOrderRequest) (
 	return newChannelResponse, nil
 }
 
+// lspOrderToken is the LSPS1 token sent with create_order.
+// LNServer and Flashsats need a non-empty client tag to enable 0-conf.
+// Olympus treats token as a coupon. The build tag contains '+', which
+// Olympus rejects as InvalidTokenFormatInCreateOrderRequest. A random
+// UUID is also rejected as an unrecognized coupon. An empty token is valid.
+func lspOrderToken(identifier, versionTag string) string {
+	switch identifier {
+	case "lnserver", "flashsats":
+		return "AlbyHub/" + versionTag
+	default:
+		return ""
+	}
+}
+
 func (api *api) requestLSPS1Invoice(ctx context.Context, lnClient lnclient.LNClient, request *LSPOrderRequest, network, pubkey string, channelExpiryBlocks uint64, minRequiredChannelConfirmations uint64, minFundingConfirmsWithinBlocks uint64) (invoice string, feeSat uint64, err error) {
 	refundAddress, err := lnClient.GetNewOnchainAddress(ctx)
 	if err != nil {
@@ -127,22 +141,7 @@ func (api *api) requestLSPS1Invoice(ctx context.Context, lnClient lnclient.LNCli
 		requiredChannelConfirmations = 6
 	}
 
-	token := ""
-	if request.LSPIdentifier == "olympus" {
-		token = "AlbyHub/" + version.Tag
-	}
-
-	// set a non-empty token to notify LNServer that we support 0-conf
-	// (Pre-v1.17.2 does not support 0-conf)
-	if request.LSPIdentifier == "lnserver" {
-		token = "AlbyHub/" + version.Tag
-	}
-
-	// set a non-empty token to notify Flashsats that we support 0-conf
-	// (Pre-v1.21.0 does not support 0-conf)
-	if request.LSPIdentifier == "flashsats" {
-		token = "AlbyHub/" + version.Tag
-	}
+	token := lspOrderToken(request.LSPIdentifier, version.Tag)
 
 	amountSat := uint64(0)
 	resolvedAmountSat := ResolveToSat(request.AmountSat, nil, request.Amount, nil)

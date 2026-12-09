@@ -137,6 +137,32 @@ export function MigrateNode() {
             another device or server.
           </p>
         </div>
+        {info?.autoUnlockPasswordEnabled && (
+          <div className="flex flex-col gap-1">
+            <div className="flex gap-3 items-center">
+              <TriangleAlertIcon className="size-4 text-destructive" />
+              <h3>Disable Auto Unlock first</h3>
+            </div>
+            <p className="text-sm ml-7">
+              Auto Unlock stores your unlock password on this device, so anyone
+              with this machine can open the migration file. Disable it in
+              Settings → Auto Unlock before creating the file.
+            </p>
+          </div>
+        )}
+        {info?.backendType === "GREENLIGHT" && (
+          <div className="flex flex-col gap-1">
+            <div className="flex gap-3 items-center">
+              <InfoIcon className="size-4" />
+              <h3>Greenlight node</h3>
+            </div>
+            <p className="text-sm ml-7">
+              Your channels stay on Greenlight's hosted node. This file restores
+              the Hub and reconnects to the same node; run one Hub at a time. It
+              is not a Greenlight-to-CLN export.
+            </p>
+          </div>
+        )}
         {info?.databaseType === "postgres" && (
           <div className="flex gap-3 items-center">
             <DatabaseIcon className="size-4" />

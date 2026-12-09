@@ -100,3 +100,10 @@ func TestParseCommandLine(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalMnemonicCollapsesAllWhitespace(t *testing.T) {
+	t.Parallel()
+	want := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	got := CanonicalMnemonic("  abandon  abandon	abandon abandon abandon abandon\n  abandon abandon abandon abandon abandon about  ")
+	assert.Equal(t, want, got)
+}

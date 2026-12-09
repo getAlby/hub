@@ -33,8 +33,8 @@ func TestGetVssNodeIdentifier(t *testing.T) {
 	assert.Equal(t, expectedVssNodeIdentifier, vssNodeIdentifier)
 }
 func TestGetVssNodeIdentifier2(t *testing.T) {
-	mnemonic := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-	expectedVssNodeIdentifier := "770256"
+	mnemonic := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	expectedVssNodeIdentifier := "5b4d31"
 
 	svc, err := tests.CreateTestServiceWithMnemonic(t, mnemonic, "123")
 	require.NoError(t, err)

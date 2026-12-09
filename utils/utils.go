@@ -8,6 +8,14 @@ import (
 	"unicode"
 )
 
+// CanonicalMnemonic returns the single-spaced form of a BIP39 phrase.
+// BIP39 seed derivation is defined over the exact phrase string, so accepting
+// tabs or repeated spaces while deriving from the raw input would silently
+// produce a different wallet for the same words.
+func CanonicalMnemonic(mnemonic string) string {
+	return strings.Join(strings.Fields(mnemonic), " ")
+}
+
 func ReadFileTail(filePath string, maxLen int) (data []byte, err error) {
 	f, err := os.Open(filePath)
 	if err != nil {

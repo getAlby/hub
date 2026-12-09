@@ -326,6 +326,26 @@ func TestJWTSecret_WrongPassword(t *testing.T) {
 	require.ErrorContains(t, err, "incorrect password")
 }
 
+func TestSaveUnlockPasswordCheck_RejectsDifferentPassword(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	cfg, err := config.NewConfig(&config.AppConfig{}, svc.DB)
+	require.NoError(t, err)
+
+	require.NoError(t, cfg.SaveUnlockPasswordCheck("old-password"))
+	require.NoError(t, cfg.LoadJWTSecret("old-password"))
+
+	// A repeated setup with a different password must not overwrite the
+	// canary while older encrypted values remain under the previous password.
+	err = cfg.SaveUnlockPasswordCheck("new-password")
+	require.ErrorContains(t, err, "does not match existing wallet")
+
+	assert.True(t, cfg.CheckUnlockPassword("old-password"))
+	assert.False(t, cfg.CheckUnlockPassword("new-password"))
+}
+
 func TestJWTSecret_ChangePassword(t *testing.T) {
 	svc, err := tests.CreateTestService(t)
 	require.NoError(t, err)

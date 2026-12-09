@@ -13,6 +13,7 @@ import (
 	"github.com/getAlby/go-nostr"
 	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/logger"
+	"github.com/getAlby/hub/utils"
 	"github.com/tyler-smith/go-bip32"
 	"github.com/tyler-smith/go-bip39"
 )
@@ -73,6 +74,7 @@ func (keys *keys) Init(cfg config.Config, encryptionKey string) error {
 		logger.Logger.WithError(err).Error("Failed to decrypt mnemonic")
 		return err
 	}
+	mnemonic = utils.CanonicalMnemonic(mnemonic)
 
 	if mnemonic == "" {
 		// for backends that don't use a mnemonic, create one anyway for deriving keys
@@ -91,6 +93,9 @@ func (keys *keys) Init(cfg config.Config, encryptionKey string) error {
 			logger.Logger.WithError(err).Error("Failed to save mnemonic")
 			return err
 		}
+	}
+	if !bip39.IsMnemonicValid(mnemonic) {
+		return errors.New("invalid stored recovery phrase")
 	}
 
 	masterKey, err := bip32.NewMasterKey(bip39.NewSeed(mnemonic, ""))

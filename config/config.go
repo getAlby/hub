@@ -47,6 +47,7 @@ func NewConfig(env *AppConfig, db *gorm.DB) (*config, error) {
 func (cfg *config) init(env *AppConfig) error {
 	cfg.Env = env
 	cfg.Env.applyDeprecatedEnv()
+	cfg.Env.applyNetworkDefaults()
 
 	if cfg.Env.Relay != "" {
 		err := cfg.SetUpdate("Relay", cfg.Env.Relay, "")
@@ -129,6 +130,28 @@ func (cfg *config) init(env *AppConfig) error {
 	if cfg.Env.CLNAddressHold != "" {
 		err := cfg.SetUpdate("CLNAddressHold", cfg.Env.CLNAddressHold, "")
 		if err != nil {
+			return err
+		}
+	}
+
+	// Greenlight: optional connect-only env (plaintext paths/URIs)
+	if cfg.Env.GreenlightCredsPath != "" {
+		if err := cfg.SetIgnore("GreenlightCredsPath", cfg.Env.GreenlightCredsPath, ""); err != nil {
+			return err
+		}
+	}
+	if cfg.Env.GreenlightNodeURI != "" {
+		if err := cfg.SetIgnore("GreenlightNodeURI", cfg.Env.GreenlightNodeURI, ""); err != nil {
+			return err
+		}
+	}
+	if cfg.Env.GreenlightServerName != "" {
+		if err := cfg.SetIgnore("GreenlightServerName", cfg.Env.GreenlightServerName, ""); err != nil {
+			return err
+		}
+	}
+	if cfg.Env.GreenlightSignerDataDir != "" {
+		if err := cfg.SetIgnore("GreenlightSignerDataDir", cfg.Env.GreenlightSignerDataDir, ""); err != nil {
 			return err
 		}
 	}
@@ -216,6 +239,9 @@ func (cfg *config) GetNetwork() string {
 
 func (cfg *config) GetMempoolUrl() string {
 	mempoolApiUrl := cfg.GetEnv().MempoolApi
+	if mempoolApiUrl == "" {
+		mempoolApiUrl = DefaultMempoolApi(cfg.GetNetwork())
+	}
 	return strings.TrimSuffix(mempoolApiUrl, "/api")
 }
 
@@ -414,7 +440,15 @@ func (cfg *config) IsUnlockPasswordCheckSet() (bool, error) {
 }
 
 func (cfg *config) SaveUnlockPasswordCheck(encryptionKey string) error {
-	err := cfg.SetUpdate("UnlockPasswordCheck", unlockPasswordCheck, encryptionKey)
+	set, err := cfg.IsUnlockPasswordCheckSet()
+	if err != nil {
+		return fmt.Errorf("check unlock password: %w", err)
+	}
+	if set && !cfg.CheckUnlockPassword(encryptionKey) {
+		return errors.New("unlock password does not match existing wallet")
+	}
+
+	err = cfg.SetUpdate("UnlockPasswordCheck", unlockPasswordCheck, encryptionKey)
 	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to save unlock password check to config")
 		return err

@@ -94,6 +94,39 @@ func (httpSvc *HttpService) RegisterSharedRoutes(e *echo.Echo) {
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestID())
 
+	// The embedded frontend ships a ~2.6 MB JS bundle. Compress it for clients
+	// that accept gzip; this cuts the initial load dramatically on slower links.
+	e.Use(middleware.GzipWithConfig(middleware.GzipConfig{
+		Level:     6,
+		MinLength: 1024,
+		Skipper: func(c echo.Context) bool {
+			path := c.Request().URL.Path
+			// Never compress backup downloads or live streams.
+			if strings.HasPrefix(path, "/api/backup") || strings.HasPrefix(path, "/api/events") {
+				return true
+			}
+			// Vite also emits fonts and images under /assets/. They are already
+			// compressed; gzip only wastes CPU on them.
+			for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".zip", ".gz", ".br", ".mp4", ".pdf"} {
+				if strings.HasSuffix(strings.ToLower(path), ext) {
+					return true
+				}
+			}
+			return false
+		},
+	}))
+
+	// Vite fingerprints files under /assets/, so they can be cached forever.
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if (c.Request().Method == http.MethodGet || c.Request().Method == http.MethodHead) &&
+				strings.HasPrefix(c.Request().URL.Path, "/assets/") {
+				c.Response().Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			return next(c)
+		}
+	})
+
 	e.GET("/api/info", httpSvc.infoHandler)
 	// A single global rate limiter (one bucket for all callers, not per-IP)
 	// shared by every endpoint that verifies the unlock password or setup code,
@@ -114,6 +147,9 @@ func (httpSvc *HttpService) RegisterSharedRoutes(e *echo.Echo) {
 	setupMiddlewares := []echo.MiddlewareFunc{unlockRateLimiter, httpSvc.requireSetupCode}
 	e.POST("/api/setup", httpSvc.setupHandler, setupMiddlewares...)
 	e.POST("/api/setup/verify-code", httpSvc.verifySetupCodeHandler, setupMiddlewares...)
+	e.POST("/api/setup/greenlight-cert", httpSvc.greenlightCertUploadHandler, setupMiddlewares...)
+	e.POST("/api/setup/greenlight-cert/local", httpSvc.greenlightCertLocalHandler, setupMiddlewares...)
+	e.GET("/api/setup/greenlight-cert/status", httpSvc.greenlightCertStatusHandler, httpSvc.requireSetupCode)
 	e.POST("/api/restore", httpSvc.restoreBackupHandler, setupMiddlewares...)
 	e.GET("/logout", httpSvc.logoutHandler)
 
@@ -1327,6 +1363,42 @@ func (httpSvc *HttpService) setupHandler(c echo.Context) error {
 	}
 
 	return c.NoContent(http.StatusNoContent)
+}
+
+func (httpSvc *HttpService) greenlightCertUploadHandler(c echo.Context) error {
+	unlockPassword := c.FormValue("unlockPassword")
+	if unlockPassword == "" {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "Unlock password is required"})
+	}
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: fmt.Sprintf("Failed to read certificate file: %v", err)})
+	}
+	file, err := fileHeader.Open()
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, ErrorResponse{Message: fmt.Sprintf("Failed to open certificate file: %v", err)})
+	}
+	defer file.Close()
+
+	if err := httpSvc.api.StartGreenlightCertUpload(unlockPassword, file); err != nil {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: err.Error()})
+	}
+	return c.NoContent(http.StatusAccepted)
+}
+
+func (httpSvc *HttpService) greenlightCertLocalHandler(c echo.Context) error {
+	unlockPassword := c.FormValue("unlockPassword")
+	if unlockPassword == "" {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "Unlock password is required"})
+	}
+	if err := httpSvc.api.StartGreenlightCertFromLocalFile(unlockPassword); err != nil {
+		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: err.Error()})
+	}
+	return c.NoContent(http.StatusAccepted)
+}
+
+func (httpSvc *HttpService) greenlightCertStatusHandler(c echo.Context) error {
+	return c.JSON(http.StatusOK, httpSvc.api.GetGreenlightCertStatus())
 }
 
 func (httpSvc *HttpService) getLogOutputHandler(c echo.Context) error {
