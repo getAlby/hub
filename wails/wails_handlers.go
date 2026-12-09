@@ -163,7 +163,11 @@ func (app *WailsApp) WailsRequestRouter(route string, method string, body string
 					offset = parsedOffset
 				}
 			case "filters":
-				filtersJSON = match[2]
+				unescapedFilters, err := url.QueryUnescape(match[2])
+				if err != nil {
+					return WailsRequestRouterResponse{Body: nil, Error: err.Error()}
+				}
+				filtersJSON = unescapedFilters
 			case "order_by":
 				orderBy = match[2]
 			}
