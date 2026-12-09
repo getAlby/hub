@@ -197,10 +197,12 @@ func (svc *PhoenixService) MakeInvoice(ctx context.Context, amountMsat int64, de
 	form := url.Values{}
 	amountSat := strconv.FormatInt(amountMsat/1000, 10)
 	form.Add("amountSat", amountSat)
-	if description != "" {
-		form.Add("description", description)
-	} else if descriptionHash != "" {
+	// phoenixd accepts only one of the two. The hash must win: LNURL-pay clients
+	// may send the metadata as description along with its hash.
+	if descriptionHash != "" {
 		form.Add("descriptionHash", descriptionHash)
+	} else if description != "" {
+		form.Add("description", description)
 	} else {
 		form.Add("description", "invoice")
 	}
