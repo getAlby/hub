@@ -97,8 +97,7 @@ export function LightningMessageboardWidget() {
             name: asString(
               (
                 transaction.metadata as
-                  | { payer_data?: { name?: unknown } }
-                  | undefined
+                  { payer_data?: { name?: unknown } } | undefined
               )?.payer_data?.name
             ),
             amountSat: Math.floor(transaction.amount / 1000),
