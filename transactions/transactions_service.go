@@ -1813,9 +1813,9 @@ func (svc *transactionsService) checkBudgetUsage(app *db.App, dbTransaction *db.
 		logger.Logger.WithField("app_id", dbTransaction.AppId).WithError(err).Error("failed to get budget usage")
 		return nil
 	}
-	budgetUsageSat := budgetUsageMsat / 1000
-	warningUsage := uint64(math.Floor(float64(appPermission.MaxAmountSat) * 0.8))
-	if budgetUsageSat >= warningUsage && budgetUsageSat-dbTransaction.AmountMsat/1000 < warningUsage {
+	warningUsageMsat := uint64(math.Floor(float64(appPermission.MaxAmountSat)*0.8)) * 1000
+	previousUsageMsat := budgetUsageMsat - dbTransaction.AmountMsat - dbTransaction.FeeMsat
+	if budgetUsageMsat >= warningUsageMsat && previousUsageMsat < warningUsageMsat {
 		return &events.Event{
 			Event: "nwc_budget_warning",
 			Properties: map[string]interface{}{
