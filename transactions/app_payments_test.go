@@ -105,6 +105,33 @@ func TestMarkSettled_App_BudgetWarning(t *testing.T) {
 	assert.Contains(t, eventNames, "nwc_budget_warning")
 }
 
+func TestMarkSettled_App_BudgetWarningFromFee(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app, _, err := tests.CreateApp(svc)
+	assert.NoError(t, err)
+
+	err = svc.DB.Create(&db.AppPermission{AppId: app.ID, Scope: constants.PAY_INVOICE_SCOPE, MaxAmountSat: 100}).Error
+	assert.NoError(t, err)
+
+	// 79 sats already spent; the 5 sat payment plus its 1 sat fee crosses 80 sats
+	err = svc.DB.Create(&db.Transaction{AppId: &app.ID, State: constants.TRANSACTION_STATE_SETTLED, Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "previous", AmountMsat: 79000}).Error
+	assert.NoError(t, err)
+	dbTransaction := db.Transaction{AppId: &app.ID, State: constants.TRANSACTION_STATE_PENDING, Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: tests.MockLNClientTransaction.PaymentHash, AmountMsat: 5000}
+	svc.DB.Create(&dbTransaction)
+
+	mockEventConsumer := tests.NewMockEventConsumer()
+	svc.EventPublisher.RegisterSubscriber(mockEventConsumer)
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	_, err = transactionsService.markTransactionSettled(&dbTransaction, "test", 1000, false)
+
+	assert.NoError(t, err)
+	consumedEvents := mockEventConsumer.WaitForConsumedEvents(2)
+	assert.Equal(t, 2, len(consumedEvents))
+}
+
 func TestSendPaymentSync_App_BudgetExceeded(t *testing.T) {
 	svc, err := tests.CreateTestService(t)
 	require.NoError(t, err)
