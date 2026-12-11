@@ -18,12 +18,11 @@ import (
 
 // Config mirrors the real bark.Config so callers compile on all platforms.
 type Config struct {
-	Network           string
-	ServerAddress     string
-	EsploraAddress    string
-	ServerAccessToken string
-	LogLevel          string
-	LogToFile         bool
+	Network        string
+	ServerAddress  string
+	EsploraAddress string
+	LogLevel       string
+	LogToFile      bool
 }
 
 func NewBarkService(ctx context.Context, eventPublisher events.EventPublisher, workDir, mnemonic string, config Config) (lnclient.LNClient, error) {
