@@ -66,6 +66,7 @@ import { SetupSecurity } from "src/screens/setup/SetupSecurity";
 import { BarkForm } from "src/screens/setup/node/BarkForm";
 import { CLNForm } from "src/screens/setup/node/CLNForm";
 import { CashuForm } from "src/screens/setup/node/CashuForm";
+import { GreenlightForm } from "src/screens/setup/node/GreenlightForm";
 import { LDKForm } from "src/screens/setup/node/LDKForm";
 import { LNDForm } from "src/screens/setup/node/LNDForm";
 import { PhoenixdForm } from "src/screens/setup/node/PhoenixdForm";
@@ -557,6 +558,10 @@ const routes: RouteObject[] = [
               {
                 path: "ldk",
                 element: <LDKForm />,
+              },
+              {
+                path: "greenlight",
+                element: <GreenlightForm />,
               },
               {
                 path: "cln",

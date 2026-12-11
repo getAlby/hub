@@ -24,6 +24,7 @@ import (
 	"github.com/getAlby/hub/lnclient/bark"
 	"github.com/getAlby/hub/lnclient/cashu"
 	"github.com/getAlby/hub/lnclient/cln"
+	"github.com/getAlby/hub/lnclient/greenlight"
 	"github.com/getAlby/hub/lnclient/ldk"
 	"github.com/getAlby/hub/lnclient/lnd"
 	"github.com/getAlby/hub/lnclient/phoenixd"
@@ -450,6 +451,8 @@ func (svc *service) launchLNBackend(ctx context.Context, encryptionKey string) e
 			LogLevel:          env.BarkLogLevel,
 			LogToFile:         env.LogToFile,
 		})
+	case config.GreenlightBackendType:
+		lnClient, err = greenlight.Launch(ctx, svc.cfg, svc.eventPublisher, encryptionKey)
 	case config.CLNBackendType:
 		CLNAddress, _ := svc.cfg.Get("CLNAddress", encryptionKey)
 		CLNLightningDir, _ := svc.cfg.Get("CLNLightningDir", encryptionKey)

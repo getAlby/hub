@@ -473,6 +473,12 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 			"bolt11": payReq,
 		}).WithError(err).Error("Failed to send payment")
 
+		// outcome unknown (remote node): keep it pending, the backend reports
+		// the final state with a payment_sent or payment_failed event
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+
 		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"bolt11": payReq,
@@ -634,6 +640,10 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 			"amount_msat": amountMsat,
 		}).WithError(err).Error("Failed to send payment")
 
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+
 		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"destination": destination,
@@ -642,6 +652,32 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}
 
 		return nil, err
+	}
+
+	// Backends that derive their own keysend preimage (CLN-family, e.g.
+	// Greenlight) report the values that settled; record those instead of
+	// the synthesized ones. Backends that honour the preimage (LDK, LND)
+	// leave Preimage empty or equal, so nothing changes for them.
+	if payKeysendResponse != nil && payKeysendResponse.Preimage != "" && payKeysendResponse.Preimage != preimage {
+		preimage = payKeysendResponse.Preimage
+		paymentHash := payKeysendResponse.PaymentHash
+		if paymentHash == "" {
+			preImageBytes, err := hex.DecodeString(preimage)
+			if err != nil {
+				return nil, fmt.Errorf("backend returned an undecodable keysend preimage: %w", err)
+			}
+			sum := sha256.Sum256(preImageBytes)
+			paymentHash = hex.EncodeToString(sum[:])
+		}
+		err = svc.db.Model(&dbTransaction).Updates(map[string]interface{}{
+			"payment_hash": paymentHash,
+			"preimage":     preimage,
+		}).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to update transaction with the actual keysend preimage: %w", err)
+		}
+		dbTransaction.PaymentHash = paymentHash
+		dbTransaction.Preimage = &preimage
 	}
 
 	// the payment definitely succeeded
@@ -950,6 +986,10 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 			logger.Logger.WithField("event", event).Error("Failed to cast event")
 			return
 		}
+
+		// a keysend reconciled after an ambiguous error settles under the
+		// node's own payment hash
+		svc.remapRequestedPaymentHash(lnClientTransaction)
 
 		var dbTransaction db.Transaction
 
@@ -1892,4 +1932,23 @@ func (svc *transactionsService) markPaymentFailed(dbTransaction *db.Transaction,
 	}
 	svc.publishEvents(eventsToPublish)
 	return markedFailed, nil
+}
+
+// remapRequestedPaymentHash moves a pending outgoing payment recorded under a
+// synthesized keysend payment hash to the hash the backend actually used
+// (lnclient.MetadataRequestedPaymentHash), so the sent event finds it.
+func (svc *transactionsService) remapRequestedPaymentHash(lnClientTransaction *lnclient.Transaction) {
+	if lnClientTransaction == nil || lnClientTransaction.Metadata == nil {
+		return
+	}
+	requested, ok := lnClientTransaction.Metadata[lnclient.MetadataRequestedPaymentHash].(string)
+	if !ok || requested == "" || requested == lnClientTransaction.PaymentHash {
+		return
+	}
+	result := svc.db.Model(&db.Transaction{}).
+		Where("type = ? AND state = ? AND payment_hash = ?", constants.TRANSACTION_TYPE_OUTGOING, constants.TRANSACTION_STATE_PENDING, requested).
+		Updates(map[string]interface{}{"payment_hash": lnClientTransaction.PaymentHash})
+	if result.Error != nil {
+		logger.Logger.WithError(result.Error).Error("Failed to remap keysend payment hash")
+	}
 }

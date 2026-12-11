@@ -1,3 +1,4 @@
+import { CloudIcon } from "lucide-react";
 import { ReactElement } from "react";
 import { LDKIcon } from "src/components/icons/LDK";
 import { PhoenixdIcon } from "src/components/icons/Phoenixd";
@@ -64,5 +65,12 @@ export const backendTypeConfigs: Record<BackendType, BackendTypeConfig> = {
     hasMnemonic: true,
     hasChannelManagement: false,
     hasNodeBackup: false,
+  },
+  GREENLIGHT: {
+    title: "Greenlight (experimental)",
+    icon: <CloudIcon />,
+    hasMnemonic: true,
+    hasChannelManagement: true,
+    hasNodeBackup: true,
   },
 };
