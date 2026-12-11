@@ -55,9 +55,6 @@ type Config struct {
 	ServerAddress string
 	// EsploraAddress is the Esplora server URL used for chain data.
 	EsploraAddress string
-	// ServerAccessToken is an optional access token required by some Ark
-	// servers (currently used to gate mainnet access ahead of a public launch).
-	ServerAccessToken string
 	// LogLevel is the logrus level (as an int string, e.g. "3" for Info) used
 	// for bark's own internal logs. Defaults to Info if empty/unparseable.
 	LogLevel string
@@ -145,10 +142,6 @@ func NewBarkService(ctx context.Context, eventPublisher events.EventPublisher, w
 	esploraAddress := config.EsploraAddress
 	if esploraAddress != "" {
 		cfg.EsploraAddress = &esploraAddress
-	}
-	if config.ServerAccessToken != "" {
-		token := config.ServerAccessToken
-		cfg.ServerAccessToken = &token
 	}
 
 	logger.Logger.WithField("workDir", workDir).Info("Opening Bark wallet")

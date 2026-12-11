@@ -66,7 +66,6 @@ type AppConfig struct {
 	CLNAddressHold                     string `envconfig:"CLN_ADDRESS_HOLD"`
 	BarkServer                         string `envconfig:"BARK_SERVER" default:"https://ark.second.tech"`
 	BarkEsploraServer                  string `envconfig:"BARK_ESPLORA_SERVER" default:"https://mempool.second.tech/api"`
-	BarkServerAccessToken              string `envconfig:"BARK_SERVER_ACCESS_TOKEN"`
 	BarkLogLevel                       string `envconfig:"BARK_LOG_LEVEL" default:"3"`
 
 	// Deprecated: old names of variables above. They have no default and are
