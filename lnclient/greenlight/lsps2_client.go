@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"math/bits"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -150,11 +150,18 @@ type lsps2FeeParams struct {
 }
 
 // lsps2OpeningFee is the LSPS2 fee: max(min_fee, ceil(amount*ppm/1e6)).
+//
+// ppm comes from the LSP, so the product is computed in 128 bits: the former
+// guard (amount > MaxUint64/ppm - 1e6) wrapped for ppm above ~1.8e13 and
+// let amount*ppm overflow to a tiny fee.
 func lsps2OpeningFee(amountMsat, minFeeMsat, ppm uint64) (uint64, bool) {
-	if ppm > 0 && amountMsat > math.MaxUint64/ppm-1_000_000 {
-		return 0, false
+	hi, lo := bits.Mul64(amountMsat, ppm)
+	lo, carry := bits.Add64(lo, 999_999, 0)
+	hi += carry
+	if hi >= 1_000_000 {
+		return 0, false // quotient does not fit in 64 bits
 	}
-	prop := (amountMsat*ppm + 999_999) / 1_000_000
+	prop, _ := bits.Div64(hi, lo, 1_000_000)
 	return max(minFeeMsat, prop), true
 }
 
@@ -294,6 +301,9 @@ func (g *GreenlightService) lsps2ClientInvoice(ctx context.Context, lspHex strin
 		v := kv.val
 		if _, err := g.client.Datastore(ctx, &clngrpc.DatastoreRequest{Key: kv.key, String_: &v, Mode: &mode}); err != nil {
 			cleanup()
+			// a half-written approval would leave the LSP trusted for
+			// zero-conf channels with no invoice to justify it
+			g.deleteDatastoreKeys([]string{"lsps", "client", lspHex}, []string{"lsps", "invoice", hashHex})
 			return nil, fmt.Errorf("approve JIT channel: %w", err)
 		}
 	}

@@ -176,6 +176,7 @@ func (g *GreenlightService) receiveViaOwnLsps2(ctx context.Context, amountMsat, 
 	}
 	paymentHash := hex.EncodeToString(res.PaymentHash)
 	g.rememberJitInvoice(paymentHash, uint64(amountMsat), res.FeeMsat)
+	g.setJitLsp(paymentHash, g.config.Lsps2LspNodeId)
 	expiresAt := int64(res.ExpiresAt)
 	logger.Logger.WithFields(logrus.Fields{
 		"opening_fee_msat": res.FeeMsat, "inbound_msat": inbound, "amount_msat": amountMsat,

@@ -1,13 +1,16 @@
 package greenlight
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
+	"github.com/getAlby/hub/lnclient/cln/clngrpc"
 	"github.com/getAlby/hub/logger"
 	"github.com/sirupsen/logrus"
 )
@@ -24,6 +27,9 @@ type jitInvoiceRecord struct {
 	InvoiceAmountMsat uint64
 	AdvertisedFeeMsat uint64
 	CreatedAt         time.Time
+	// LspHex is set for hub-side LSPS2 invoices, which write datastore
+	// approval records that must be revoked once the invoice is settled.
+	LspHex string
 }
 
 // jitSettleResult is the outcome of comparing received amount against the
@@ -171,10 +177,16 @@ func (g *GreenlightService) verifyJitSettle(paymentHashHex string, invoiceAmount
 	if !ok {
 		return jitSettleResult{HadAdvertisedFee: false}
 	}
-	// Prefer the invoice amount from the node when present; fall back to remembered.
-	invAmt := invoiceAmountMsat
+	if rec.LspHex != "" {
+		g.revokeLspApproval(paymentHashHex, rec.LspHex)
+	}
+	// The remembered amount is the one the payer was asked to send. The
+	// node's invoice amount is already reduced by the fee on the hub-side
+	// LSPS2 path, so using it would subtract the fee twice and hide a skim of
+	// up to twice the advertised fee.
+	invAmt := rec.InvoiceAmountMsat
 	if invAmt == 0 {
-		invAmt = rec.InvoiceAmountMsat
+		invAmt = invoiceAmountMsat
 	}
 	res := checkJitOpeningFee(invAmt, rec.AdvertisedFeeMsat, receivedAmountMsat)
 	if metadata != nil {
@@ -224,4 +236,57 @@ func (g *GreenlightService) verifyJitSettle(paymentHashHex string, invoiceAmount
 		})
 	}
 	return res
+}
+
+// setJitLsp records which LSP's approval records belong to a pending JIT invoice.
+func (g *GreenlightService) setJitLsp(paymentHashHex, lspHex string) {
+	g.jitMtx.Lock()
+	defer g.jitMtx.Unlock()
+	if rec, ok := g.jitPending[paymentHashHex]; ok {
+		rec.LspHex = lspHex
+		g.jitPending[paymentHashHex] = rec
+		g.saveJitPendingLocked()
+	}
+}
+
+// lspDatastoreTimeout bounds the datastore cleanup calls.
+const lspDatastoreTimeout = 5 * time.Second
+
+// revokeLspApproval deletes the datastore records lsps2ClientInvoice wrote to
+// let the LSP open a zero-conf channel for one invoice. The per-invoice record
+// goes at once. The per-LSP record (the zero-conf trust for every future
+// channel from that LSP) goes when no other JIT invoice for the same LSP is
+// still pending; the next JIT invoice writes it again.
+func (g *GreenlightService) revokeLspApproval(paymentHashHex, lspHex string) {
+	keys := [][]string{{"lsps", "invoice", paymentHashHex}}
+	g.jitMtx.RLock()
+	othersPending := false
+	for h, r := range g.jitPending {
+		if h != paymentHashHex && r.LspHex == lspHex {
+			othersPending = true
+			break
+		}
+	}
+	g.jitMtx.RUnlock()
+	if !othersPending {
+		keys = append(keys, []string{"lsps", "client", lspHex})
+	}
+	g.deleteDatastoreKeys(keys...)
+}
+
+func (g *GreenlightService) deleteDatastoreKeys(keys ...[]string) {
+	if g.client == nil {
+		return
+	}
+	parent := g.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, lspDatastoreTimeout)
+	defer cancel()
+	for _, key := range keys {
+		if _, err := g.client.DelDatastore(ctx, &clngrpc.DeldatastoreRequest{Key: key}); err != nil {
+			logger.Logger.WithError(err).WithField("key", strings.Join(key, "/")).Warn("greenlight: failed to delete LSPS2 approval record")
+		}
+	}
 }
