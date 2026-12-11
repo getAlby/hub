@@ -1,13 +1,13 @@
 package greenlight
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -16,59 +16,20 @@ import (
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/zpay32"
 
-	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient/cln/clngrpc"
-	"github.com/getAlby/hub/logger"
 )
 
-// Route hints for private channels (live testnet B12).
-//
-// Every Greenlight channel is private. lightningd's invoice RPC adds an `r`
-// route hint only for channels it rates as useful incoming routes, and it
-// classifies a channel to a peer that has no public channels (an unannounced
-// peer, like the LSP or SATLOOT) as a dead end: no hint, even when
-// exposeprivatechannels names the channel. A payer without gossip for the
-// peer then fails with "Unknown destination node", although the payer may
-// well be able to reach the peer (a direct channel, or the peer's own hint).
-//
-// A hint is only a statement "to reach me, forward via <peer> over <scid>
-// with <fee/cltv>". The dead-end rule is lightningd's judgement of
-// usefulness, not a correctness requirement, so the hub states the hint
-// itself. lightningd still creates, stores and signs the invoice:
-//  1. `invoice` registers it and returns the payment_secret lightningd will
-//     later demand on the incoming HTLC (it cannot be chosen freely),
-//  2. the unpaid invoice is deleted,
-//  3. `createinvoice` registers the same hash and secret from a bolt11
-//     carrying the hints; lightningd replaces our throwaway signature with
-//     the node's (verified live: payee = node id, secret preserved).
-// Any failure falls back to the plain invoice, so a hint problem can never
-// prevent receiving.
+// Route hints come from the node, as with LDK: lightningd adds a single-hop
+// r hint per usable private channel (MakeInvoice names them in
+// exposeprivatechannels), using the peer's scid alias and the node's own
+// min_final_cltv, which it also enforces. Every node-issued mainnet invoice
+// so far carried such hints. The hub only builds an invoice itself for an
+// LSPS2 JIT channel (buildHintedBolt11) and re-encodes the node's invoice
+// for a description_hash-only request (hashedInvoice).
 
-const (
-	maxRouteHints       = 3 // BOLT 11 readers handle few; each hint is ~51 bytes
-	hintedMinFinalCltv  = 34
-	unreachableWarnGap  = 10 * time.Minute
-	unreachableWarnName = "nwc_gl_invoice_may_be_unreachable"
-)
+const hintedMinFinalCltv = 34 // LSPS2 JIT invoice only
 
 // parseScid converts "BxTxO" (block x tx x output) to the BOLT 7 uint64.
-
-// hintScid is the channel id to put in a route hint.
-func hintScid(c *clngrpc.ListpeerchannelsChannels) string {
-	if c.ShortChannelId != nil && *c.ShortChannelId != "" {
-		return *c.ShortChannelId
-	}
-	if c.Alias != nil {
-		if c.Alias.Remote != nil && *c.Alias.Remote != "" {
-			return *c.Alias.Remote
-		}
-		if c.Alias.Local != nil {
-			return *c.Alias.Local
-		}
-	}
-	return ""
-}
-
 func parseScid(s string) (uint64, bool) {
 	p := strings.Split(s, "x")
 	if len(p) != 3 {
@@ -81,66 +42,6 @@ func parseScid(s string) (uint64, bool) {
 		return 0, false
 	}
 	return b<<40 | t<<16 | o, true
-}
-
-// privateChannelHints builds hop hints from usable private channels with
-// enough inbound for amountMsat (0 = any). usable reports whether any
-// usable private channel exists at all (to tell "no hint needed" from
-// "hint impossible").
-func privateChannelHints(channels []*clngrpc.ListpeerchannelsChannels, amountMsat uint64) (hints []zpay32.HopHint, usable bool) {
-	type cand struct {
-		hop        zpay32.HopHint
-		receivable uint64
-	}
-	var cands []cand
-	for _, c := range channels {
-		if c == nil || c.State != clngrpc.ChannelState_ChanneldNormal || !c.PeerConnected || !c.GetPrivate() {
-			continue
-		}
-		usable = true
-		recv := msatU(c.ReceivableMsat)
-		if amountMsat > 0 && recv < amountMsat {
-			continue
-		}
-		// The scid in the hint is looked up by the forwarding peer, so
-		// it must be an id that peer has in its channel map:
-		// the confirmed short_channel_id first, else the alias the peer
-		// itself assigned (alias.remote). alias.local is what we sent
-		// them; live testnet (B12): SATLOOT returned unknown_next_peer
-		// for it and the payment failed.
-		scidStr := hintScid(c)
-		scid, ok := parseScid(scidStr)
-		if !ok {
-			continue
-		}
-		// fee and cltv the peer charges to forward to us: their update
-		if c.Updates == nil || c.Updates.Remote == nil || c.Updates.Remote.CltvExpiryDelta == 0 {
-			continue
-		}
-		peer, err := btcec.ParsePubKey(c.PeerId)
-		if err != nil {
-			continue
-		}
-		u := c.Updates.Remote
-		cands = append(cands, cand{zpay32.HopHint{
-			NodeID: peer, ChannelID: scid,
-			FeeBaseMSat:               uint32(min(msatU(u.FeeBaseMsat), 1<<32-1)),
-			FeeProportionalMillionths: u.FeeProportionalMillionths,
-			CLTVExpiryDelta:           uint16(min(u.CltvExpiryDelta, 1<<16-1)),
-		}, recv})
-	}
-	sort.SliceStable(cands, func(i, j int) bool { return cands[i].receivable > cands[j].receivable })
-	for i := 0; i < len(cands) && i < maxRouteHints; i++ {
-		hints = append(hints, cands[i].hop)
-	}
-	return hints, usable
-}
-
-func msatU(a *clngrpc.Amount) uint64 {
-	if a == nil {
-		return 0
-	}
-	return a.Msat
 }
 
 // buildHintedBolt11 encodes the invoice with hints. The signature is a
@@ -186,97 +87,171 @@ func (g *GreenlightService) chainParams() *chaincfg.Params {
 	}
 }
 
-type hintState struct {
-	mu       sync.Mutex
-	lastWarn time.Time
-}
-
-func (g *GreenlightService) warnMayBeUnreachable(reason string) {
-	g.hintWarn.mu.Lock()
-	due := time.Since(g.hintWarn.lastWarn) > unreachableWarnGap
-	if due {
-		g.hintWarn.lastWarn = time.Now()
-	}
-	g.hintWarn.mu.Unlock()
-	logger.Logger.WithField("reason", reason).Warn("greenlight invoice has no route hint for the private channel; payers without gossip for the peer may fail with 'Unknown destination node'")
-	if due {
-		g.publish(&events.Event{Event: unreachableWarnName, Properties: map[string]interface{}{"reason": reason, "node_type": "GREENLIGHT"}})
-	}
-}
-
-// invoiceWithHints creates the invoice with route hints. ok=false means the
-// caller must create a plain invoice (nothing was left registered).
-func (g *GreenlightService) invoiceWithHints(ctx context.Context, req *clngrpc.InvoiceRequest, amountMsat uint64, description string, hints []zpay32.HopHint) (*clngrpc.InvoiceResponse, bool) {
-	first, err := g.client.Invoice(ctx, req)
-	if err != nil || len(first.PaymentSecret) != 32 {
-		// Invoice itself failed (or gave no secret): let the plain path
-		// report/handle it. Nothing hinted exists.
-		if err == nil {
-			g.deleteUnpaid(ctx, req.Label)
-		}
-		return nil, false
-	}
-	var secret, hash [32]byte
-	copy(secret[:], first.PaymentSecret)
-	copy(hash[:], first.PaymentHash)
-	if _, err := g.client.DelInvoice(ctx, &clngrpc.DelinvoiceRequest{Label: req.Label, Status: clngrpc.DelinvoiceRequest_UNPAID}); err != nil {
-		// still registered unhinted: keep it as the result of the plain
-		// path would be a duplicate-label error, so tell the caller to
-		// reuse it
-		logger.Logger.WithError(err).Warn("greenlight: cannot swap invoice for hinted one; keeping the plain invoice")
-		return first, true
-	}
-	expiry := uint64(3600)
-	if req.Expiry != nil {
-		expiry = *req.Expiry
-	}
-	str, err := buildHintedBolt11(g.chainParams(), hash, secret, amountMsat, description, expiry, hints)
-	if err == nil {
-		var resp *clngrpc.CreateinvoiceResponse
-		resp, err = g.client.CreateInvoice(ctx, &clngrpc.CreateinvoiceRequest{Invstring: str, Label: req.Label, Preimage: req.Preimage})
-		if err == nil && resp.Bolt11 != nil && *resp.Bolt11 != "" {
-			return &clngrpc.InvoiceResponse{Bolt11: *resp.Bolt11, PaymentHash: resp.PaymentHash, ExpiresAt: resp.ExpiresAt, PaymentSecret: first.PaymentSecret}, true
-		}
-		if err == nil {
-			err = fmt.Errorf("createinvoice returned no bolt11")
-			g.deleteUnpaid(ctx, req.Label)
-		}
-	}
-	logger.Logger.WithError(err).Warn("greenlight: hinted invoice failed, falling back to a plain invoice")
-	return nil, false
-}
-
 func (g *GreenlightService) deleteUnpaid(ctx context.Context, label string) {
 	_, _ = g.client.DelInvoice(ctx, &clngrpc.DelinvoiceRequest{Label: label, Status: clngrpc.DelinvoiceRequest_UNPAID})
 }
 
-// tryHintedInvoice returns a hinted invoice, or nil when the plain path
-// should run (no private channel, or hints impossible/failed).
-func (g *GreenlightService) tryHintedInvoice(ctx context.Context, req *clngrpc.InvoiceRequest, amountMsat uint64, description string) *clngrpc.InvoiceResponse {
-	lpc, err := g.client.ListPeerChannels(ctx, &clngrpc.ListpeerchannelsRequest{})
+// hashOnlyPlaceholderDescription is registered with the node for a hash-only
+// invoice. lightningd requires a description, but the invoice handed to the
+// payer carries only the description hash.
+const hashOnlyPlaceholderDescription = "LNURL-pay invoice (description hash)"
+
+// hashedInvoice serves a description_hash-only request (LNURL-pay, LUD-06),
+// like LDK's Bolt11InvoiceDescription::Hash. lightningd cannot issue an h-tag
+// invoice for an arbitrary hash, so:
+//  1. invoice registers the payment with a placeholder description,
+//  2. the node's invoice is re-encoded unchanged except d -> h,
+//  3. signinvoice signs it with the node key,
+//  4. the signed invoice is checked against the node's (sameExceptDescription).
+//
+// Any failure deletes the registration and returns an error: the node's
+// invoice itself carries a description that does not hash to dh, so the payer
+// would reject it.
+func (g *GreenlightService) hashedInvoice(ctx context.Context, req *clngrpc.InvoiceRequest, dh [32]byte) (*clngrpc.InvoiceResponse, error) {
+	no := false
+	registered := &clngrpc.InvoiceRequest{
+		Description:           hashOnlyPlaceholderDescription,
+		Label:                 req.Label,
+		Preimage:              req.Preimage,
+		Expiry:                req.Expiry,
+		AmountMsat:            req.AmountMsat,
+		Deschashonly:          &no,
+		Exposeprivatechannels: req.Exposeprivatechannels,
+	}
+	first, err := g.client.Invoice(ctx, registered)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("invoice failed: %w", err)
 	}
-	hints, usable := privateChannelHints(lpc.Channels, amountMsat)
-	if !usable {
-		return nil
+	fail := func(cause error) (*clngrpc.InvoiceResponse, error) {
+		g.deleteUnpaid(ctx, req.Label)
+		return nil, cause
 	}
-	if len(hints) == 0 {
-		g.warnMayBeUnreachable("a private channel exists but the peer's fee/cltv update is not known yet")
-		return nil
+	nodeInv, err := zpay32.Decode(first.Bolt11, g.chainParams())
+	if err != nil {
+		return fail(fmt.Errorf("decode node invoice: %w", err))
 	}
-	resp, ok := g.invoiceWithHints(ctx, req, amountMsat, description, hints)
-	if !ok {
-		g.warnMayBeUnreachable("hinted invoice creation failed")
-		return nil
+	if nodeInv.PaymentHash == nil || !bytes.Equal(nodeInv.PaymentHash[:], first.PaymentHash) ||
+		len(first.PaymentSecret) != 32 || nodeInv.PaymentAddr.UnwrapOr([32]byte{}) != [32]byte(first.PaymentSecret) {
+		return fail(errors.New("node invoice hash or secret differs from the registration"))
 	}
-	return resp
+	unsigned, err := withDescriptionHash(g.chainParams(), nodeInv, dh)
+	if err != nil {
+		return fail(fmt.Errorf("build invoice: %w", err))
+	}
+	signed, err := g.client.SignInvoice(ctx, &clngrpc.SigninvoiceRequest{Invstring: unsigned})
+	if err != nil {
+		return fail(fmt.Errorf("signinvoice: %w", err))
+	}
+	got, err := zpay32.Decode(signed.Bolt11, g.chainParams())
+	if err != nil {
+		return fail(fmt.Errorf("decode signed invoice: %w", err))
+	}
+	if got.DescriptionHash == nil || *got.DescriptionHash != dh || got.Description != nil {
+		return fail(errors.New("signed invoice does not carry exactly the description hash"))
+	}
+	if err := sameExceptDescription(nodeInv, got); err != nil {
+		return fail(err)
+	}
+	return &clngrpc.InvoiceResponse{Bolt11: signed.Bolt11, PaymentHash: first.PaymentHash, ExpiresAt: first.ExpiresAt, PaymentSecret: first.PaymentSecret}, nil
 }
 
-func (g *GreenlightService) warnMayBeUnreachableIfPrivate(ctx context.Context, reason string) {
-	if lpc, err := g.client.ListPeerChannels(ctx, &clngrpc.ListpeerchannelsRequest{}); err == nil {
-		if _, usable := privateChannelHints(lpc.Channels, 0); usable {
-			g.warnMayBeUnreachable(reason)
+// withDescriptionHash re-encodes the node's invoice field for field (hash,
+// secret, amount, timestamp, expiry, min_final_cltv, features, route hints,
+// fallback, metadata) with an h tag instead of the d tag. The signature is a
+// throwaway; signinvoice re-signs it.
+func withDescriptionHash(params *chaincfg.Params, node *zpay32.Invoice, dh [32]byte) (string, error) {
+	if node.PaymentHash == nil {
+		return "", errors.New("node invoice has no payment hash")
+	}
+	opts := []func(*zpay32.Invoice){
+		zpay32.DescriptionHash(dh),
+		zpay32.Expiry(node.Expiry()),
+		zpay32.CLTVExpiry(node.MinFinalCLTVExpiry()),
+	}
+	if node.PaymentAddr.IsSome() {
+		opts = append(opts, zpay32.PaymentAddr(node.PaymentAddr.UnsafeFromSome()))
+	}
+	if node.Features != nil {
+		opts = append(opts, zpay32.Features(node.Features))
+	}
+	if node.MilliSat != nil {
+		opts = append(opts, zpay32.Amount(*node.MilliSat))
+	}
+	if node.FallbackAddr != nil {
+		opts = append(opts, zpay32.FallbackAddr(node.FallbackAddr))
+	}
+	if len(node.Metadata) > 0 {
+		opts = append(opts, zpay32.Metadata(node.Metadata))
+	}
+	for _, r := range node.RouteHints {
+		opts = append(opts, zpay32.RouteHint(r))
+	}
+	inv, err := zpay32.NewInvoice(params, *node.PaymentHash, node.Timestamp, opts...)
+	if err != nil {
+		return "", err
+	}
+	k, err := btcec.NewPrivateKey()
+	if err != nil {
+		return "", err
+	}
+	return inv.Encode(zpay32.MessageSigner{SignCompact: func(msg []byte) ([]byte, error) {
+		h := sha256.Sum256(msg)
+		return ecdsa.SignCompact(k, h[:], true), nil
+	}})
+}
+
+// sameExceptDescription checks that got is the node's invoice with only the
+// description tag replaced. A different hash or secret would make the node
+// reject the HTLC (incorrect_or_unknown_payment_details).
+func sameExceptDescription(node, got *zpay32.Invoice) error {
+	switch {
+	case got.Destination == nil || node.Destination == nil || !got.Destination.IsEqual(node.Destination):
+		return errors.New("payee differs from the node")
+	case got.PaymentHash == nil || *got.PaymentHash != *node.PaymentHash:
+		return errors.New("payment hash differs from the node's invoice")
+	case got.PaymentAddr.UnwrapOr([32]byte{}) != node.PaymentAddr.UnwrapOr([32]byte{}):
+		return errors.New("payment secret differs from the node's invoice")
+	case (got.MilliSat == nil) != (node.MilliSat == nil) || (got.MilliSat != nil && *got.MilliSat != *node.MilliSat):
+		return errors.New("amount differs from the node's invoice")
+	case !got.Timestamp.Equal(node.Timestamp) || got.Expiry() != node.Expiry():
+		return errors.New("timestamp or expiry differs from the node's invoice")
+	case got.MinFinalCLTVExpiry() != node.MinFinalCLTVExpiry():
+		return errors.New("min_final_cltv differs from the node's invoice")
+	case !featuresEqual(got.Features, node.Features):
+		return errors.New("features differ from the node's invoice")
+	case !routesEqual(got.RouteHints, node.RouteHints):
+		return errors.New("route hints differ from the node's invoice")
+	}
+	return nil
+}
+
+func routesEqual(a, b [][]zpay32.HopHint) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if len(a[i]) != len(b[i]) {
+			return false
+		}
+		for j := range a[i] {
+			x, y := a[i][j], b[i][j]
+			if x.NodeID == nil || y.NodeID == nil || !x.NodeID.IsEqual(y.NodeID) || x.ChannelID != y.ChannelID ||
+				x.FeeBaseMSat != y.FeeBaseMSat || x.FeeProportionalMillionths != y.FeeProportionalMillionths ||
+				x.CLTVExpiryDelta != y.CLTVExpiryDelta {
+				return false
+			}
 		}
 	}
+	return true
+}
+
+func featuresEqual(a, b *lnwire.FeatureVector) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	var ba, bb bytes.Buffer
+	if a.RawFeatureVector.Encode(&ba) != nil || b.RawFeatureVector.Encode(&bb) != nil {
+		return false
+	}
+	return bytes.Equal(ba.Bytes(), bb.Bytes())
 }

@@ -134,8 +134,7 @@ type GreenlightService struct {
 	keysendMtx  sync.Mutex
 	keysendSeen map[string]time.Time
 
-	onchain  onchainStateStore // see onchain_state.go
-	hintWarn hintState         // see routehints.go
+	onchain onchainStateStore // see onchain_state.go
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -472,19 +471,30 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 	}
 	label := "AlbyHub-" + uuid.NewString()
 
-	var deschashonly bool
-	if descriptionHash != "" {
-		if description == "" {
-			return nil, fmt.Errorf("must have description when using description_hash")
+	// Description semantics follow LDK (the default backend, ldk.go
+	// MakeInvoice): a non-empty description goes into the d tag and a
+	// description_hash is then not used for the invoice; only a request with
+	// an empty description and a description_hash gets an h tag (LNURL-pay,
+	// LUD-06: the lightning-address server hashed metadata the hub never
+	// sees). The hub's transaction row stores both fields as requested
+	// (transactions service), as with LDK.
+	var descHash *[32]byte
+	if description == "" && descriptionHash != "" {
+		raw, decodeErr := hex.DecodeString(descriptionHash)
+		if decodeErr != nil || len(raw) != sha256.Size {
+			return nil, fmt.Errorf("description_hash must be 32 bytes of hex")
 		}
-		myDescriptionHash := sha256.Sum256([]byte(description))
-		if descriptionHash != hex.EncodeToString(myDescriptionHash[:]) {
-			return nil, fmt.Errorf("description_hash does not match description")
-		}
-		deschashonly = true
+		var parsed [32]byte
+		copy(parsed[:], raw)
+		descHash = &parsed
+	}
+	hashOnly := descHash != nil
+	deschashonly := false
+	if hashOnly && throughNodePubkey != nil {
+		return nil, fmt.Errorf("description_hash without a description is not supported with through_node_pubkey")
 	}
 
-	if err := validateInvoiceDescription(description, deschashonly); err != nil {
+	if err := validateInvoiceDescription(description, hashOnly); err != nil {
 		return nil, err
 	}
 
@@ -497,6 +507,9 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 	// clear error instead of an unpayable invoice.
 	if amountMsat > 0 && throughNodePubkey == nil {
 		if inbound := g.maxReceivableMsat(ctx); amountMsat > inbound {
+			if hashOnly {
+				return nil, fmt.Errorf("an invoice with only a description_hash cannot be received above the current inbound capacity (JIT channels need a description)")
+			}
 			return g.receiveAboveInbound(ctx, amountMsat, inbound, description, descriptionHash, label)
 		}
 	}
@@ -574,10 +587,11 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 	}
 
 	var resp *clngrpc.InvoiceResponse
-	if throughNodePubkey == nil && !deschashonly && description != "" {
-		resp = g.tryHintedInvoice(ctx, req, uint64(amountMsat), description)
-	} else if throughNodePubkey == nil {
-		g.warnMayBeUnreachableIfPrivate(ctx, "hub-built route hints need a plain description (description_hash or empty description)")
+	if hashOnly {
+		resp, err = g.hashedInvoice(ctx, req, *descHash)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if resp == nil {
 		resp, err = g.client.Invoice(ctx, req)
