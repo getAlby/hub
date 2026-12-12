@@ -204,6 +204,7 @@ export interface InfoResponse {
   jitChannelsEnabled: boolean;
   hideUpdateBanner: boolean;
   supportsBolt12: boolean;
+  greenlightEnabled: boolean;
   nodeMigrationFileCreated: boolean;
 }
 

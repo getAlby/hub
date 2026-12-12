@@ -49,6 +49,17 @@ type Env struct {
 
 const signerStartTimeout = 15 * time.Second
 
+// Enabled reports whether the Greenlight backend may be offered: the operator
+// set GREENLIGHT_ENABLED=true and the OS is Linux. The hub reports it in
+// /api/info so the setup screen lists Greenlight only when it can start.
+func Enabled() bool {
+	var env Env
+	if err := envconfig.Process("", &env); err != nil {
+		return false
+	}
+	return env.Enabled && runtime.GOOS == "linux"
+}
+
 // errLinuxOnly is returned on every OS except Linux, where the signer supervisor
 // (process groups, procfs) is not available.
 var errLinuxOnly = errors.New("Greenlight is supported on Linux only")
