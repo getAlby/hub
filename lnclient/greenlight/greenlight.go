@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -133,6 +134,10 @@ type GreenlightService struct {
 	// so the pump does not publish a TLV-less duplicate first
 	keysendMtx  sync.Mutex
 	keysendSeen map[string]time.Time
+
+	// set while a paid invoice cannot be credited because the node returned
+	// no preimage for it (see paidInvoiceTransaction); surfaced as an alert
+	incomingPreimageMissing atomic.Bool
 
 	onchain onchainStateStore // see onchain_state.go
 }
@@ -1051,7 +1056,7 @@ func (g *GreenlightService) GetNodeStatus(ctx context.Context) (*lnclient.NodeSt
 		NodeConnected:    healthy,
 		LastCheckAt:      lastCheck.Unix(),
 		LastError:        lastErr,
-		Alerts:           g.lspFeeAlerts(),
+		Alerts:           append(g.lspFeeAlerts(), g.incomingAlerts()...),
 		LspFeeViolations: g.lspFeeViolationCount(),
 	}
 	if g.config.SignerStatusProvider != nil {

@@ -119,7 +119,7 @@ func (g *GreenlightService) streamIncoming(ctx context.Context) {
 			}
 
 			if !validIncomingPreimage(transaction) {
-				logger.Logger.WithField("payment_hash", paymentHash).Error("Hosted node reported incoming keysend with mismatched preimage; not crediting")
+				logger.Logger.WithField("payment_hash", paymentHash).Error("Hosted node reported incoming keysend with a missing or mismatched preimage; not crediting")
 				continue
 			}
 

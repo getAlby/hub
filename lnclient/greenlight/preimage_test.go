@@ -30,8 +30,8 @@ func TestValidIncomingPreimage(t *testing.T) {
 	}
 
 	missing := &lnclient.Transaction{PaymentHash: hex.EncodeToString(hash[:])}
-	if !validIncomingPreimage(missing) {
-		t.Fatal("missing preimage must not be treated as a lie")
+	if validIncomingPreimage(missing) {
+		t.Fatal("a missing preimage cannot be recorded by the hub, so it must not be published")
 	}
 }
 

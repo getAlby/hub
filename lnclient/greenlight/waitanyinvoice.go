@@ -215,6 +215,18 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 	for attempt := 0; attempt < 3; attempt++ {
 		tx, err := g.LookupInvoice(ctx, hash)
 		if err == nil {
+			if tx.Preimage == "" {
+				tx.Preimage = hex.EncodeToString(resp.PaymentPreimage)
+			}
+			if tx.Preimage == "" {
+				// The hub cannot record a payment without its preimage and
+				// the pump would skip it for good, so treat it like a failed
+				// lookup: do not publish, do not advance, retry.
+				g.incomingPreimageMissing.Store(true)
+				logger.Logger.WithField("payment_hash", hash).Error("Hosted node reported a paid invoice without its preimage; not crediting, will retry")
+				return nil
+			}
+			g.incomingPreimageMissing.Store(false)
 			return tx
 		}
 		logger.Logger.WithError(err).WithField("payment_hash", hash).Warn("Failed to look up paid invoice, retrying")
@@ -249,6 +261,15 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 		tx.FeesPaidMsat = i64(resp.AmountMsat.Msat - resp.AmountReceivedMsat.Msat)
 	}
 	return tx
+}
+
+const incomingPreimageMissingAlert = "incoming_preimage_missing"
+
+func (g *GreenlightService) incomingAlerts() []string {
+	if g.incomingPreimageMissing.Load() {
+		return []string{incomingPreimageMissingAlert}
+	}
+	return nil
 }
 
 // CLN's keysend plugin creates an invoice labelled "keysend-<time>" for each

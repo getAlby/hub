@@ -11,9 +11,9 @@ import (
 // validIncomingPreimage checks a hosted node's payment event against the
 // cryptographic invariant of Lightning: SHA-256(preimage) == payment_hash.
 //
-// A missing preimage is not treated as a lie — some node versions omit it on
-// reads — but an explicitly present, mismatching preimage must never be
-// allowed to credit a wallet.
+// A missing preimage is not valid either: the hub rejects a settled payment
+// without one ("no preimage in payment"), so publishing it would lose the
+// payment. Callers must retry or look it up instead of publishing.
 func validIncomingPreimage(tx *lnclient.Transaction) bool {
 	if tx == nil {
 		return false
@@ -23,7 +23,7 @@ func validIncomingPreimage(tx *lnclient.Transaction) bool {
 		return false
 	}
 	if tx.Preimage == "" {
-		return true
+		return false
 	}
 	preimage, err := hex.DecodeString(tx.Preimage)
 	if err != nil || len(preimage) != sha256.Size {
