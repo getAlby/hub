@@ -1,6 +1,7 @@
 package greenlight
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -112,17 +113,26 @@ func ResolveGlcli(glcliPath string) (string, error) {
 	return "", fmt.Errorf("glcli not found (set GREENLIGHT_GLCLI_PATH)")
 }
 
-// ensureSeedFile writes the seed derived from the mnemonic ONLY when no
-// hsm_secret exists yet. The existing file is authoritative: the node's
-// identity derives from it, and overwriting it with a different mnemonic
-// would silently desync the signer from the node (every signing request
-// would be rejected). Recovery works because a fresh data dir has no file.
-func ensureSeedFile(dataDir string, seed []byte) error {
+// writeFreshSeedFile writes the seed derived from the hub's mnemonic as
+// hsm_secret. The hub owns this file (it shreds it on every clean stop), so
+// any file already present is a leftover of a crash or power loss: it is
+// shredded first rather than trusted, because it may be truncated or stale.
+// The directory is tightened to 0700 before the seed is written.
+func writeFreshSeedFile(dataDir string, seed []byte) error {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		return fmt.Errorf("chmod greenlight data dir: %w", err)
+	}
 	seedPath := filepath.Join(dataDir, seedFileName)
-	if _, err := os.Stat(seedPath); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat hsm_secret: %w", err)
+	if old, err := os.ReadFile(seedPath); err == nil { // #nosec G304 -- hub-owned path
+		if !bytes.Equal(old, seed) {
+			logger.Logger.Warn("greenlight: a leftover hsm_secret did not match the hub mnemonic; replacing it")
+		}
+	}
+	if err := ShredSeedFile(dataDir); err != nil {
+		return fmt.Errorf("shred leftover hsm_secret: %w", err)
 	}
 	return WriteSeedFile(dataDir, seed)
 }
@@ -332,7 +342,7 @@ func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, no
 	if err != nil {
 		return "", "", err
 	}
-	if err := ensureSeedFile(dataDir, seed); err != nil {
+	if err := writeFreshSeedFile(dataDir, seed); err != nil {
 		return "", "", fmt.Errorf("write hsm_secret: %w", err)
 	}
 

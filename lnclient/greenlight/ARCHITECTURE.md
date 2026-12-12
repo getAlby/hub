@@ -68,7 +68,7 @@ them because a library can't self-monitor the way a process supervisor can.
 | **Watchdog** (health.go) | Periodic Getinfo + pump-stall detection. A dead or wedged signer leaves the node unresponsive; the SDK's signer would just block. The watchdog detects the wedge, publishes events, and serves a cached verdict (21ms) so the API never hangs. |
 | **Degraded boot** | If the node is unreachable at hub startup, the GL backend still initialises — the hub answers `isReady:false` instead of refusing to start. Without this, a frozen node locks the user out of their own hub. |
 | **Health events** | `nwc_gl_node_health` + `nwc_gl_signer_health` structured events for an operations pipeline. The SDK emits logs; we emit events the hub's event bus can route to alerting. |
-| **Signer supervision** | Respawn on crash, write-once seed, process-tracked liveness, SIGTERM→KILL escalation. The SDK runs the signer in-process (a thread); we supervise the CLI process (a separate process — the VLS ideal of process separation). |
+| **Signer supervision** | Respawn on crash, seed rewritten from the mnemonic on every start (a leftover file is shredded), process-tracked liveness, SIGTERM→KILL escalation. The SDK runs the signer in-process (a thread); we supervise the CLI process (a separate process — the VLS ideal of process separation). |
 | **Status surfacing** | Signer health merged into `GetNodeStatus.InternalNodeStatus` (so a dead signer isn't reported as a node outage). The SDK has no equivalent API. |
 
 ## Integration surface (LNClient compliance)
@@ -102,7 +102,7 @@ Setup wizard (user enters 12-word mnemonic)
   ▼
 EnsureProvisioned (provision.go)
   ├── MnemonicToSeed32: bip39 to_seed("")[0:32] (byte-identical to gl-cli)
-  ├── ensureSeedFile: write-once (never overwrites)
+  ├── writeFreshSeedFile: shreds any leftover hsm_secret, then writes the seed (0600, dir 0700)
   ├── glcli scheduler register (Nobody certs → credentials.gfs)
   │     └── fallback: glcli scheduler recover (if node was previously registered)
   ├── glcli scheduler schedule (wake)

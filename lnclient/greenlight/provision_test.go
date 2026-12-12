@@ -7,14 +7,14 @@ import (
 	"testing"
 )
 
-func TestEnsureSeedFile_WritesWhenMissing(t *testing.T) {
+func TestWriteFreshSeedFile_WritesWhenMissing(t *testing.T) {
 	dir := t.TempDir()
 	seed := make([]byte, 32)
 	for i := range seed {
 		seed[i] = byte(i)
 	}
-	if err := ensureSeedFile(dir, seed); err != nil {
-		t.Fatalf("ensureSeedFile failed: %v", err)
+	if err := writeFreshSeedFile(dir, seed); err != nil {
+		t.Fatalf("writeFreshSeedFile failed: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, seedFileName))
 	if err != nil {
@@ -32,29 +32,45 @@ func TestEnsureSeedFile_WritesWhenMissing(t *testing.T) {
 	}
 }
 
-func TestEnsureSeedFile_NeverOverwritesExisting(t *testing.T) {
+// B7: after a crash the hub finds its own old hsm_secret. It must not be
+// trusted (it can be truncated or stale): it is shredded and rewritten from
+// the mnemonic, and a loose data dir is tightened before the seed is written.
+func TestWriteFreshSeedFile_ReplacesLeftoverSeed(t *testing.T) {
 	dir := t.TempDir()
-	original := make([]byte, 32) // all zeros
-	if err := ensureSeedFile(dir, original); err != nil {
-		t.Fatalf("first write failed: %v", err)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	// a DIFFERENT seed (e.g. from a mis-entered mnemonic on re-provision)
-	// must NOT replace the authoritative hsm_secret — the signer would
-	// desync from the node and reject every signing request
-	different := make([]byte, 32)
-	for i := range different {
-		different[i] = 0xff
+	seedPath := filepath.Join(dir, seedFileName)
+	if err := os.WriteFile(seedPath, []byte("half-written"), 0o644); err != nil { // crash mid-write
+		t.Fatal(err)
 	}
-	if err := ensureSeedFile(dir, different); err != nil {
-		t.Fatalf("second ensure failed: %v", err)
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = 0xff
 	}
-	got, err := os.ReadFile(filepath.Join(dir, seedFileName))
+	if err := writeFreshSeedFile(dir, seed); err != nil {
+		t.Fatalf("writeFreshSeedFile: %v", err)
+	}
+	got, err := os.ReadFile(seedPath)
 	if err != nil {
-		t.Fatalf("read failed: %v", err)
+		t.Fatal(err)
 	}
-	if string(got) != string(original) {
-		t.Fatal("hsm_secret was overwritten — the signer seed must be write-once")
+	if !bytes.Equal(got, seed) {
+		t.Fatalf("a leftover hsm_secret must be replaced by the mnemonic seed, got %d bytes", len(got))
+	}
+	st, err := os.Stat(seedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("hsm_secret must be 0600, got %o", st.Mode().Perm())
+	}
+	dst, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dst.Mode().Perm() != 0o700 {
+		t.Fatalf("data dir must be 0700 before the seed is written, got %o", dst.Mode().Perm())
 	}
 }
 
@@ -121,19 +137,19 @@ func TestShredSeedFile_MissingIsOK(t *testing.T) {
 	}
 }
 
-func TestEnsureSeedFile_RewritesAfterShred(t *testing.T) {
+func TestWriteFreshSeedFile_RewritesAfterShred(t *testing.T) {
 	dir := t.TempDir()
 	seed := make([]byte, 32)
 	for i := range seed {
 		seed[i] = 0xab
 	}
-	if err := ensureSeedFile(dir, seed); err != nil {
+	if err := writeFreshSeedFile(dir, seed); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if err := ShredSeedFile(dir); err != nil {
 		t.Fatalf("shred: %v", err)
 	}
-	if err := ensureSeedFile(dir, seed); err != nil {
+	if err := writeFreshSeedFile(dir, seed); err != nil {
 		t.Fatalf("rewrite after shred: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, seedFileName))
