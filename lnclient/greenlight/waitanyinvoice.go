@@ -244,6 +244,7 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 	}
 	tx := &lnclient.Transaction{
 		Type:        "incoming",
+		IsKeysend:   isKeysendLabel(resp.Label),
 		PaymentHash: hash,
 		Preimage:    hex.EncodeToString(resp.PaymentPreimage),
 		AmountMsat:  i64(resp.AmountReceivedMsat.Msat),

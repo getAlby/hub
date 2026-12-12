@@ -1933,6 +1933,7 @@ func (g *GreenlightService) clnInvoiceToTransaction(ctx context.Context, invoice
 		Invoice:         bolt11Invoice,
 		Description:     description,
 		DescriptionHash: description_hash,
+		IsKeysend:       isKeysendLabel(invoice.Label),
 		Preimage:        hex.EncodeToString(invoice.PaymentPreimage),
 		PaymentHash:     hex.EncodeToString(invoice.PaymentHash),
 		AmountMsat:      amountMsat,

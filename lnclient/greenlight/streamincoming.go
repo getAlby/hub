@@ -107,6 +107,7 @@ func (g *GreenlightService) streamIncoming(ctx context.Context) {
 				Type:         "incoming",
 				Invoice:      offchain.Bolt11,
 				Description:  "",
+				IsKeysend:    true,
 				Preimage:     preimage,
 				PaymentHash:  paymentHash,
 				AmountMsat:   i64(amountMsat),
