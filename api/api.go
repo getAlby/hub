@@ -34,6 +34,7 @@ import (
 	"github.com/getAlby/hub/db/queries"
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
+	"github.com/getAlby/hub/lnclient/greenlight"
 	"github.com/getAlby/hub/logger"
 	permissions "github.com/getAlby/hub/nip47/permissions"
 	"github.com/getAlby/hub/service"
@@ -1518,7 +1519,8 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	if swapsService := api.svc.GetSwapsService(); swapsService != nil {
 		info.SwapApiUrl = swapsService.GetApiUrl()
 	}
-	info.SupportsBolt12 = backendType == config.LDKBackendType || backendType == config.CLNBackendType
+	info.SupportsBolt12 = backendType == config.LDKBackendType || backendType == config.CLNBackendType || backendType == config.GreenlightBackendType
+	info.GreenlightEnabled = greenlight.Enabled()
 	info.AutoUnlockPasswordEnabled = autoUnlockPassword != ""
 	info.AutoUnlockPasswordSupported = api.cfg.GetEnv().IsDefaultClientId()
 	info.Relays = []InfoResponseRelay{}

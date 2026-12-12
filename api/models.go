@@ -348,6 +348,7 @@ type InfoResponse struct {
 	JitChannelsEnabled          bool                `json:"jitChannelsEnabled"`
 	HideUpdateBanner            bool                `json:"hideUpdateBanner"`
 	SupportsBolt12              bool                `json:"supportsBolt12"`
+	GreenlightEnabled           bool                `json:"greenlightEnabled"`
 	NodeMigrationFileCreated    bool                `json:"nodeMigrationFileCreated"`
 }
 

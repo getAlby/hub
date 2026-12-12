@@ -201,6 +201,11 @@ type PayOfferResponse = struct {
 
 type PayKeysendResponse struct {
 	FeeMsat uint64
+	// Preimage and PaymentHash are set by backends that derive their own
+	// keysend preimage (CLN-family, e.g. Greenlight) to the values that
+	// settled. Backends that honour the caller's preimage leave them empty.
+	Preimage    string
+	PaymentHash string
 }
 
 type BalancesResponse struct {
@@ -266,3 +271,15 @@ func NewHoldInvoiceCanceledError() error {
 func (err *holdInvoiceCanceledError) Error() string {
 	return "Hold invoice canceled"
 }
+
+// ErrPaymentPending is returned (wrapped) by SendPaymentSync when the outcome
+// of a payment is unknown, e.g. a transport error after the request may have
+// reached a remote node. The payment must stay pending and its budget must
+// not be released: the backend reports the final state later with
+// nwc_lnclient_payment_sent or nwc_lnclient_payment_failed.
+var ErrPaymentPending = errors.New("payment outcome unknown, still pending")
+
+// MetadataRequestedPaymentHash is set on a payment_sent event when the
+// backend settled a keysend under a different payment hash than the one the
+// hub recorded (CLN-family backends derive their own keysend preimage).
+const MetadataRequestedPaymentHash = "requested_payment_hash"

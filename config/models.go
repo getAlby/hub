@@ -1,12 +1,13 @@
 package config
 
 const (
-	LNDBackendType     = "LND"
-	LDKBackendType     = "LDK"
-	PhoenixBackendType = "PHOENIX"
-	CashuBackendType   = "CASHU"
-	CLNBackendType     = "CLN"
-	BarkBackendType    = "BARK"
+	LNDBackendType        = "LND"
+	LDKBackendType        = "LDK"
+	PhoenixBackendType    = "PHOENIX"
+	CashuBackendType      = "CASHU"
+	CLNBackendType        = "CLN"
+	BarkBackendType       = "BARK"
+	GreenlightBackendType = "GREENLIGHT"
 )
 
 const (
