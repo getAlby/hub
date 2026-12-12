@@ -441,23 +441,24 @@ func (svc *PhoenixService) waitForOutgoingPayment(ctx context.Context, paymentHa
 	waitStart := time.Now()
 	for {
 		payment, err := svc.fetchOutgoingPayment(ctx, paymentHash)
-		switch {
-		case err == nil && payment.IsPaid:
+		if err != nil {
+			if errors.Is(err, errNotFound) {
+				if time.Since(waitStart) > outgoingPaymentNotFoundTimeout {
+					return nil, errors.New("phoenixd has no record of the payment")
+				}
+			} else {
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_hash": paymentHash,
+				}).WithError(err).Warn("failed to look up phoenixd outgoing payment, retrying")
+			}
+		} else if payment.IsPaid {
 			// "fees" on outgoing payments is in millisats
 			return &lnclient.PayInvoiceResponse{
 				Preimage: payment.Preimage,
 				FeeMsat:  uint64(payment.Fees),
 			}, nil
-		case err == nil && payment.CompletedAt != 0:
+		} else if payment.CompletedAt != 0 {
 			return nil, errors.New("phoenixd payment failed")
-		case errors.Is(err, errNotFound):
-			if time.Since(waitStart) > outgoingPaymentNotFoundTimeout {
-				return nil, errors.New("phoenixd has no record of the payment")
-			}
-		case err != nil:
-			logger.Logger.WithFields(logrus.Fields{
-				"payment_hash": paymentHash,
-			}).WithError(err).Warn("failed to look up phoenixd outgoing payment, retrying")
 		}
 
 		select {
