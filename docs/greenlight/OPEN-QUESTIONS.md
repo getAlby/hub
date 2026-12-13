@@ -28,7 +28,6 @@ This PR is a **coordination vehicle** for the remaining questions before the fou
 
 - **JIT channels via LSPS2** — first inbound payment creates a channel automatically (gl-plugin `LspInvoice`).
 - **LSPS1 manual channel purchase via Olympus by ZEUS** — paid, channel opened, visible in `/channels`, payments flow. **This proves LSPS1 works end-to-end on Greenlight.**
-- **LSPS1 via Magma** — paid 7,056 sats but the channel never opened. LSP-side failure, not a Hub/Greenlight issue (see below).
 - **BOLT11 pay/receive, keysend, budgets, isolated apps, withdrawal, backup/restore, channel close** — all exercised on mainnet.
 - **Signer lifecycle** — Hub-managed process with 15s health check, SIGTERM→SIGKILL, orphan reaping, atomic pid-file.
 
@@ -36,25 +35,10 @@ This PR is a **coordination vehicle** for the remaining questions before the fou
 
 ---
 
-### What we learned the hard way: LSPS1 order tracking is missing
-
-A real mainnet Magma order was paid but no channel appeared:
-
-- Order: `2e3788fe-2e06-4dd1-91d5-a407c67ba1b7`
-- Payment hash: `1349b84d6478490fcc55593fbdbce3e8526314534b81bc6943cab71ebeee9955`
-- Preimage: `b389f59c4282c8c54e5a1b76bcbb1d1477dbc97c87dcb0a3006902b4dfd1f1ab` (verified valid — payment is final, not a pending HODL)
-- 7,056 sats, paid Dec 5 18:40 UTC from the Greenlight node `0311f30ec7f13fcbcb693cc0dbbed0ff0adfa173e347dcdaa751aebadc29b3fe29`
-
-The Hub has no order status tracking. Once the invoice is paid, the UI waits forever for a channel that may never arrive. Magma's API returns "Order not found" for this order ID under the user's account (created via Alby's LSPS1 API).
-
-**Olympus LSPS1 succeeded on the same node and same code path.** This is an LSP failure, not a platform failure. But the UX must handle it.
-
----
-
 ### Questions for Alby (@moritz, @rolznz)
 
 1. **Opt-in experimental backend**: Are you open to shipping Greenlight as an opt-in experimental backend? The code is behind `LN_BACKEND_TYPE=GREENLIGHT`.
-2. **LSPS1 order tracking + refund UX**: Can we add order status polling after payment, a clear failure state instead of an infinite "Opening channel" spinner, and a refund path (HODL cancellation or support flow)?
+2. **LSPS1 order tracking**: Can we add order status polling after payment and a clear failure state instead of an infinite "Opening channel" spinner?
 3. **Partner license / onboarding**: Can Alby and Blockstream agree a partner license so users don't upload certificates or manage glcli? Two models work:
    - Greenlight-managed cert lifecycle (preferred)
    - Alby-managed cert via CI-injected API key
@@ -81,8 +65,7 @@ The Hub has no order status tracking. Once the invoice is paid, the UI waits for
 ### Evidence
 
 - Mainnet build: `v1.24.8+gl-ef7cd8f2`, commit `ef7cd8f2bfa20ab6c50f3313f5afe1b328cc51c6`
-- Mainnet exercised: registration, JIT inbound (LSPS2), LSPS1 Olympus (success), LSPS1 Magma (paid, channel not opened), BOLT11 pay/receive, keysend, budgets, isolated apps, withdrawal, stop/start seed cycle, signer kill, orphan reaping, backup/restore, channel close
-- Failed Magma LSPS1 order: order `2e3788fe-2e06-4dd1-91d5-a407c67ba1b7`, payment hash `1349b84d6478490fcc55593fbdbce3e8526314534b81bc6943cab71ebeee9955`, preimage `b389f59c4282c8c54e5a1b76bcbb1d1477dbc97c87dcb0a3006902b4dfd1f1ab` (settled; needs manual refund/escalation)
+- Mainnet exercised: registration, JIT inbound (LSPS2), LSPS1 Olympus (success), BOLT11 pay/receive, keysend, budgets, isolated apps, withdrawal, stop/start seed cycle, signer kill, orphan reaping, backup/restore, channel close
 
 ---
 
