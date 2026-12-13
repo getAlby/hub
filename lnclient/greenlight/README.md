@@ -76,6 +76,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 
 | Area | LDK | Greenlight |
 |---|---|---|
+| Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
 | Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified; **hosted pay currently broken** — see blockers root-cause) |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
