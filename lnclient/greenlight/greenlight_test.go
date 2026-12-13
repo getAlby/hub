@@ -336,8 +336,6 @@ func (m *mockNode) WaitAnyInvoice(ctx context.Context, req *clngrpc.Waitanyinvoi
 				bestIndex = *inv.PayIndex
 			}
 		}
-		m.mu.Unlock()
-
 		if best != nil {
 			resp := &clngrpc.WaitanyinvoiceResponse{
 				Label:              best.Label,
@@ -353,8 +351,10 @@ func (m *mockNode) WaitAnyInvoice(ctx context.Context, req *clngrpc.Waitanyinvoi
 				PaidAt:             best.PaidAt,
 				PaymentPreimage:    best.PaymentPreimage,
 			}
+			m.mu.Unlock()
 			return resp, nil
 		}
+		m.mu.Unlock()
 
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("waitanyinvoice timed out")
