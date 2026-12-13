@@ -140,6 +140,12 @@ type GreenlightService struct {
 	incomingPreimageMissing atomic.Bool
 
 	onchain onchainStateStore // see onchain_state.go
+
+	// peer sockets captured by ConnectPeer. A private channel has no
+	// gossip address, so this is the only way to re-establish the peer
+	// after the link drops before the channel has locked in.
+	peerMtx   sync.Mutex
+	peerAddrs map[string]string
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -192,6 +198,7 @@ func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublis
 		config:         config,
 		workDir:        workDir,
 		jitPending:     make(map[string]jitInvoiceRecord),
+		peerAddrs:      make(map[string]string),
 	}
 	svc.loadJitPending()
 
@@ -1094,8 +1101,26 @@ func (g *GreenlightService) ConnectPeer(ctx context.Context, connectPeerRequest 
 	// safely set both via the generated Go struct. Send the socket address
 	// as the host field instead; CLN will parse host:port itself.
 	socket := fmt.Sprintf("%s:%d", connectPeerRequest.Address, connectPeerRequest.Port)
+	if err := g.connectPeerRPC(ctx, connectPeerRequest.Pubkey, socket, connectPeerTimeout); err != nil {
+		logger.Logger.WithError(err).Error("Failed to connect peer")
+		return err
+	}
+
+	// Remember the socket. A private channel is not in the gossip graph,
+	// so if the connection drops before lock-in there is no address the
+	// node can use to reconnect on its own. The channel monitor uses this
+	// to retry the connection.
+	g.rememberPeerAddress(connectPeerRequest.Pubkey, socket)
+
+	return nil
+}
+
+// connectPeerRPC is the raw connect call. The timeout is explicit because
+// the interactive API allows a long wait, while the channel monitor must
+// not let an unreachable peer stall a poll.
+func (g *GreenlightService) connectPeerRPC(ctx context.Context, pubkey, socket string, timeout time.Duration) error {
 	req := &clngrpc.ConnectRequest{
-		Id:   connectPeerRequest.Pubkey,
+		Id:   pubkey,
 		Host: &socket,
 	}
 
@@ -1103,18 +1128,28 @@ func (g *GreenlightService) ConnectPeer(ctx context.Context, connectPeerRequest 
 	// TCP timeout (live testnet: 112 s) when the caller's context carries
 	// a long deadline. The node may keep trying in the background; that is
 	// harmless (connect has no side effects beyond the peer link).
-	ctx, cancel := context.WithTimeout(ctx, connectPeerTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	_, err := g.client.ConnectPeer(ctx, req)
-	if err != nil {
-		logger.Logger.WithError(err).Error("Failed to connect peer")
-		if status.Code(err) == codes.DeadlineExceeded {
-			return fmt.Errorf("connect to peer timed out after %s (is %s reachable?): %w", connectPeerTimeout, socket, err)
-		}
-		return err
+	if err != nil && status.Code(err) == codes.DeadlineExceeded {
+		return fmt.Errorf("connect to peer timed out after %s (is %s reachable?): %w", timeout, socket, err)
 	}
+	return err
+}
 
-	return nil
+func (g *GreenlightService) rememberPeerAddress(pubkey, socket string) {
+	g.peerMtx.Lock()
+	defer g.peerMtx.Unlock()
+	if g.peerAddrs == nil {
+		g.peerAddrs = make(map[string]string)
+	}
+	g.peerAddrs[pubkey] = socket
+}
+
+func (g *GreenlightService) peerAddress(pubkey string) string {
+	g.peerMtx.Lock()
+	defer g.peerMtx.Unlock()
+	return g.peerAddrs[pubkey]
 }
 
 func (g *GreenlightService) OpenChannel(ctx context.Context, openChannelRequest *lnclient.OpenChannelRequest) (*lnclient.OpenChannelResponse, error) {

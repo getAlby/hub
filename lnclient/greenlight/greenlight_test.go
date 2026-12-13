@@ -77,6 +77,8 @@ type mockNode struct {
 	getinfoDelay     time.Duration
 	withdrawErr      error // when set, Withdraw fails with this error
 	connectBlock     bool  // when set, ConnectPeer blocks until the deadline
+	connectCalls     int
+	connectAddrs     []string
 
 	// LSPS2 / LspInvoice mock controls
 	lspInvoiceOK  bool   // when false, LspInvoice returns Unimplemented (default)
@@ -499,6 +501,10 @@ func (m *mockNode) SetChannel(ctx context.Context, req *clngrpc.SetchannelReques
 
 func (m *mockNode) ConnectPeer(ctx context.Context, req *clngrpc.ConnectRequest) (*clngrpc.ConnectResponse, error) {
 	m.mu.Lock()
+	m.connectCalls++
+	if req.Host != nil {
+		m.connectAddrs = append(m.connectAddrs, *req.Host)
+	}
 	block := m.connectBlock
 	m.mu.Unlock()
 	if block {

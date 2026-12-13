@@ -16,6 +16,7 @@ func lockinChan(scid string) *clngrpc.ListpeerchannelsChannels {
 	c := monChan(9, 9, clngrpc.ChannelState_ChanneldAwaitingLockin)
 	c.ShortChannelId = &scid
 	c.Status = []string{"CHANNELD_AWAITING_LOCKIN:Sent reestablish, waiting for theirs"}
+	c.PeerConnected = true
 	return c
 }
 

@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/getAlby/hub/config"
@@ -32,16 +34,25 @@ const channelStateFile = "channel_state.json"
 
 var channelMonitorInterval = 30 * time.Second
 
+// A private channel has no gossip address. If the peer link drops before
+// the funding locks in, retry the address captured by ConnectPeer (or one
+// discovered from the node graph) before suggesting close/reopen.
+var lockinReconnectInterval = 2 * time.Minute
+
+const lockinReconnectTimeout = 5 * time.Second
+
 type channelRecord struct {
-	PeerId     string `json:"peer_id"`
-	State      string `json:"state"`
-	ReadySent  bool   `json:"ready_sent,omitempty"`
-	ClosedSent bool   `json:"closed_sent,omitempty"`
-	StuckSent  bool   `json:"stuck_sent,omitempty"`
-	AutoClosed bool   `json:"auto_closed,omitempty"`
-	Capacity   uint64 `json:"capacity,omitempty"`
-	IsOutbound bool   `json:"is_outbound,omitempty"`
-	Public     bool   `json:"public,omitempty"`
+	PeerId        string `json:"peer_id"`
+	State         string `json:"state"`
+	ReadySent     bool   `json:"ready_sent,omitempty"`
+	ClosedSent    bool   `json:"closed_sent,omitempty"`
+	StuckSent     bool   `json:"stuck_sent,omitempty"`
+	AutoClosed    bool   `json:"auto_closed,omitempty"`
+	Capacity      uint64 `json:"capacity,omitempty"`
+	IsOutbound    bool   `json:"is_outbound,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	PeerAddress   string `json:"peer_address,omitempty"`
+	LastConnectAt int64  `json:"last_connect_at,omitempty"`
 }
 
 type channelMonitorState struct {
@@ -149,6 +160,12 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 			changed = true
 		}
 		rec.PeerId = hex.EncodeToString(c.PeerId)
+		if rec.PeerAddress == "" {
+			rec.PeerAddress = g.peerAddress(rec.PeerId)
+			if rec.PeerAddress != "" {
+				changed = true
+			}
+		}
 		if c.TotalMsat != nil {
 			rec.Capacity = c.TotalMsat.Msat / 1000
 		}
@@ -159,6 +176,16 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 			changed = true
 		}
 
+		// A private channel whose peer link dropped before lock-in cannot
+		// be recovered by the hosted node alone: there is no address to
+		// reconnect to. Retry the socket captured at open time (or look it
+		// up in the graph) before treating the channel as stuck.
+		if isAwaitingLockin(c.State) && !c.PeerConnected {
+			if g.reconnectLockinPeer(rctx, rec) {
+				changed = true
+			}
+		}
+
 		if !rec.StuckSent && isAwaitingLockin(c.State) && c.ShortChannelId != nil {
 			if confs, required, stuck := g.channelLockinStuck(rctx, c); stuck {
 				rec.StuckSent = true
@@ -166,7 +193,7 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 				g.publishLockinStuck(rec, key, confs, required)
 			}
 		}
-		if rec.StuckSent && !rec.AutoClosed && g.config.AutoCloseStuckLockin && isAwaitingLockin(c.State) && rec.IsOutbound && len(c.Htlcs) == 0 {
+		if rec.StuckSent && !rec.AutoClosed && g.config.AutoCloseStuckLockin && isAwaitingLockin(c.State) && c.PeerConnected && rec.IsOutbound && len(c.Htlcs) == 0 {
 			rec.AutoClosed = true // one attempt; a failure is logged and left to the operator
 			changed = true
 			g.autoCloseStuckLockin(rctx, c, key)
@@ -269,8 +296,99 @@ func lockinStuck(state clngrpc.ChannelState, confirmations, required uint32) boo
 
 func lockinStuckMessage(confirmations, required uint32) string {
 	return fmt.Sprintf("Funding transaction is %d blocks deep (%d required) but the hosted Greenlight node has not locked the channel in. "+
-		"The funds are safe on-chain. Recovery: close the channel cooperatively (this works from this state and returns the funds minus the closing fee) and open it again; "+
-		"if it recurs, report it to Greenlight (the node lost the funding-depth watch).", confirmations, required)
+		"The funds are safe on-chain. The Hub retries a disconnected peer while the channel is waiting; if it stays stuck while the peer is connected, close it cooperatively and open it again. "+
+		"If it recurs, report it to Greenlight.", confirmations, required)
+}
+
+// reconnectLockinPeer retries the peer socket captured by ConnectPeer (or
+// discovered from the node graph) when a channel is waiting to lock in and
+// the peer is disconnected. A private channel has no announced address, so
+// without this the hosted node can sit in CHANNELD_AWAITING_LOCKIN forever
+// after a transient link drop. Returns true when the record changed and
+// must be persisted.
+func (g *GreenlightService) reconnectLockinPeer(ctx context.Context, rec *channelRecord) bool {
+	if rec == nil || rec.PeerId == "" {
+		return false
+	}
+	now := time.Now()
+	if rec.LastConnectAt > 0 && now.Sub(time.Unix(rec.LastConnectAt, 0)) < lockinReconnectInterval {
+		return false
+	}
+	rec.LastConnectAt = now.Unix()
+
+	addr := rec.PeerAddress
+	if addr == "" {
+		addr = g.discoverPeerAddress(ctx, rec.PeerId)
+		if addr != "" {
+			rec.PeerAddress = addr
+		}
+	}
+	if addr == "" {
+		logger.Logger.WithField("counterparty_node_id", rec.PeerId).
+			Debug("greenlight: no address for disconnected channel peer; cannot reconnect")
+		return true
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, lockinReconnectTimeout)
+	defer cancel()
+	if err := g.connectPeerRPC(cctx, rec.PeerId, addr, lockinReconnectTimeout); err != nil {
+		logger.Logger.WithFields(logrus.Fields{
+			"counterparty_node_id": rec.PeerId,
+			"peer_address":         addr,
+		}).WithError(err).Warn("greenlight: reconnect to channel peer failed; will retry")
+		return true
+	}
+
+	g.rememberPeerAddress(rec.PeerId, addr)
+	logger.Logger.WithFields(logrus.Fields{
+		"counterparty_node_id": rec.PeerId,
+		"peer_address":         addr,
+	}).Info("greenlight: reconnected channel peer; waiting for lock-in")
+	return true
+}
+
+// discoverPeerAddress finds a usable socket for a public peer from the
+// node graph. Private peers have no graph entry and rely on ConnectPeer's
+// captured address instead.
+func (g *GreenlightService) discoverPeerAddress(ctx context.Context, peerID string) string {
+	if addr := g.peerAddress(peerID); addr != "" {
+		return addr
+	}
+	pk, err := decodePubkey(peerID)
+	if err != nil {
+		return ""
+	}
+	resp, err := g.client.ListNodes(ctx, &clngrpc.ListnodesRequest{Id: pk})
+	if err != nil {
+		return ""
+	}
+	fallback := ""
+	for _, n := range resp.Nodes {
+		if n == nil || hex.EncodeToString(n.Nodeid) != peerID {
+			continue
+		}
+		for _, a := range n.Addresses {
+			if a == nil || a.GetAddress() == "" || a.GetPort() == 0 {
+				continue
+			}
+			socket := net.JoinHostPort(a.GetAddress(), strconv.Itoa(int(a.GetPort())))
+			switch a.GetItemType() {
+			case clngrpc.ListnodesNodesAddresses_IPV4, clngrpc.ListnodesNodesAddresses_IPV6, clngrpc.ListnodesNodesAddresses_DNS:
+				g.rememberPeerAddress(peerID, socket)
+				return socket
+			default:
+				// Tor-only peers are a last resort: the hosted node may not
+				// have a Tor proxy.
+				if fallback == "" {
+					fallback = socket
+				}
+			}
+		}
+	}
+	if fallback != "" {
+		g.rememberPeerAddress(peerID, fallback)
+	}
+	return fallback
 }
 
 // channelLockinStuck computes depth from the scid block and the node tip.
