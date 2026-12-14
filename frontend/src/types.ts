@@ -403,19 +403,6 @@ export type CreateOfferRequest = {
   description: string;
 };
 
-export type PayOfferRequest = {
-  offer: string;
-  amountSat?: number;
-  amountMsat?: number;
-  payerNote?: string;
-};
-
-export type PayOfferResponse = {
-  paymentHash: string;
-  preimage: string;
-  feeMsat: number;
-};
-
 export type CreateInvoiceRequest = {
   amountSat?: number;
   amountMsat?: number;

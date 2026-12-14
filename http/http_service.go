@@ -198,7 +198,6 @@ func (httpSvc *HttpService) RegisterSharedRoutes(e *echo.Echo) {
 	fullAccessApiGroup.POST("/payments/:invoice", httpSvc.sendPaymentHandler)
 	fullAccessApiGroup.POST("/invoices", httpSvc.makeInvoiceHandler)
 	fullAccessApiGroup.POST("/offers", httpSvc.makeOfferHandler)
-	fullAccessApiGroup.POST("/offers/pay", httpSvc.payOfferHandler)
 	fullAccessApiGroup.POST("/reset-router", httpSvc.resetRouterHandler)
 	fullAccessApiGroup.POST("/stop", httpSvc.stopHandler)
 	fullAccessApiGroup.POST("/command", httpSvc.execCustomNodeCommandHandler)
@@ -698,31 +697,6 @@ func (httpSvc *HttpService) makeOfferHandler(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, offer)
-}
-
-func (httpSvc *HttpService) payOfferHandler(c echo.Context) error {
-	ctx := c.Request().Context()
-
-	var payOfferRequest api.PayOfferRequest
-	if err := c.Bind(&payOfferRequest); err != nil {
-		return c.JSON(http.StatusBadRequest, ErrorResponse{
-			Message: fmt.Sprintf("Bad request: %s", err.Error()),
-		})
-	}
-
-	amountMsat := api.ResolveToMsat(payOfferRequest.AmountSat, payOfferRequest.AmountMsat, nil, nil)
-	response, err := httpSvc.api.PayOffer(ctx, payOfferRequest.Offer, amountMsat, payOfferRequest.PayerNote)
-	if err != nil {
-		logger.Logger.WithError(err).WithFields(logrus.Fields{
-			"offer_length": len(payOfferRequest.Offer),
-			"amount_msat":  amountMsat,
-		}).Error("Failed to pay BOLT-12 offer")
-		return c.JSON(http.StatusInternalServerError, ErrorResponse{
-			Message: fmt.Sprintf("Failed to pay BOLT-12 offer: %s", err.Error()),
-		})
-	}
-
-	return c.JSON(http.StatusOK, response)
 }
 
 func (httpSvc *HttpService) makeInvoiceHandler(c echo.Context) error {

@@ -1304,7 +1304,7 @@ func (g *GreenlightService) MakeOffer(ctx context.Context, description string) (
 		logger.Logger.WithError(err).Error("offer failed")
 		return "", fmt.Errorf("offer failed: %w", err)
 	}
-	if resp == nil || strings.TrimSpace(resp.Bolt12) == "" {
+	if resp == nil {
 		return "", fmt.Errorf("empty offer response")
 	}
 
@@ -1861,24 +1861,13 @@ func (g *GreenlightService) GetSupportedNIP47NotificationTypes() []string {
 }
 
 func (g *GreenlightService) GetCustomNodeCommandDefinitions() []lnclient.CustomNodeCommandDef {
-	return []lnclient.CustomNodeCommandDef{
-		{
-			Name:        "resolve-payment",
-			Description: "Manually reconcile one pending payment against the hosted node (ListPays). Settles or fails only on definitive node evidence; otherwise keeps the budget held.",
-			Args: []lnclient.CustomNodeCommandArgDef{{
-				Name: "payment_hash", Description: "64-char hex payment hash",
-			}},
-		},
-		{
-			Name:        nodeCommandPayBOLT12Offer,
-			Description: "Pay a BOLT-12 offer. NOTE: testing only; the payment is not recorded in the transaction list.",
-			Args: []lnclient.CustomNodeCommandArgDef{
-				{Name: "offer", Description: "BOLT-12 offer (lno1...) or invoice (lni1...)"},
-				{Name: "amount", Description: "amount to send in millisats; required for amountless offers"},
-				{Name: "payer_note", Description: "optional note to the recipient"},
-			},
-		},
-	}
+	return []lnclient.CustomNodeCommandDef{{
+		Name:        "resolve-payment",
+		Description: "Manually reconcile one pending payment against the hosted node (ListPays). Settles or fails only on definitive node evidence; otherwise keeps the budget held.",
+		Args: []lnclient.CustomNodeCommandArgDef{{
+			Name: "payment_hash", Description: "64-char hex payment hash",
+		}},
+	}}
 }
 
 func (g *GreenlightService) ExecuteCustomNodeCommand(ctx context.Context, command *lnclient.CustomNodeCommandRequest) (*lnclient.CustomNodeCommandResponse, error) {
@@ -1901,38 +1890,6 @@ func (g *GreenlightService) ExecuteCustomNodeCommand(ctx context.Context, comman
 			return nil, err
 		}
 		return &lnclient.CustomNodeCommandResponse{Response: res}, nil
-	case nodeCommandPayBOLT12Offer:
-		var offer, payerNote string
-		var amount uint64
-		for _, a := range command.Args {
-			switch a.Name {
-			case "offer":
-				offer = a.Value
-			case "amount":
-				if a.Value == "" {
-					continue
-				}
-				parsed, err := strconv.ParseUint(a.Value, 10, 64)
-				if err != nil {
-					return nil, fmt.Errorf("invalid amount: %w", err)
-				}
-				amount = parsed
-			case "payer_note":
-				payerNote = a.Value
-			}
-		}
-		if strings.TrimSpace(offer) == "" {
-			return nil, fmt.Errorf("offer is required")
-		}
-		res, err := g.PayOfferSync(ctx, offer, amount, payerNote)
-		if err != nil {
-			return nil, err
-		}
-		return &lnclient.CustomNodeCommandResponse{Response: map[string]interface{}{
-			"paymentHash": res.PaymentHash,
-			"preimage":    res.Preimage,
-			"feeMsat":     res.FeeMsat,
-		}}, nil
 	default:
 		return nil, lnclient.ErrUnknownCustomNodeCommand
 	}

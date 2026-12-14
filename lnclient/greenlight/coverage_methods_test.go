@@ -48,7 +48,7 @@ func TestCoverage_CustomNodeCommands(t *testing.T) {
 	svc, cleanup := newTestService(t, newMockNode())
 	defer cleanup()
 	defs := svc.GetCustomNodeCommandDefinitions()
-	if len(defs) != 2 || defs[0].Name != "resolve-payment" || defs[1].Name != nodeCommandPayBOLT12Offer {
+	if len(defs) != 1 || defs[0].Name != "resolve-payment" {
 		t.Fatalf("unexpected command definitions: %+v", defs)
 	}
 	if _, err := svc.ExecuteCustomNodeCommand(context.Background(), nil); err != lnclient.ErrUnknownCustomNodeCommand {

@@ -30,16 +30,7 @@ export default function Send() {
     (uri: string) => {
       const bip21 = parseBip21(uri);
       if (bip21.lightning) {
-        const paymentRequest = bip21.lightning
-          .replace(/^lightning:/i, "")
-          .trim();
-        if (/^(lno1|lni1)/i.test(paymentRequest)) {
-          navigate(`/wallet/send/offer`, {
-            state: { args: { offer: paymentRequest } },
-          });
-          return;
-        }
-        const invoice = new Invoice({ pr: paymentRequest });
+        const invoice = new Invoice({ pr: bip21.lightning });
         if (invoice.satoshi === 0) {
           navigate(`/wallet/send/0-amount`, {
             state: { args: { paymentRequest: invoice } },
@@ -114,17 +105,7 @@ export default function Send() {
         }
       }
 
-      const paymentRequest = recipient.replace(/^lightning:/i, "").trim();
-      if (/^(lno1|lni1)/i.test(paymentRequest)) {
-        navigate(`/wallet/send/offer`, {
-          state: {
-            args: { offer: paymentRequest },
-          },
-        });
-        return;
-      }
-
-      const invoice = new Invoice({ pr: paymentRequest });
+      const invoice = new Invoice({ pr: recipient });
       if (invoice.satoshi === 0) {
         navigate(`/wallet/send/0-amount`, {
           state: {

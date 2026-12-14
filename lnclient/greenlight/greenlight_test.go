@@ -68,18 +68,8 @@ type mockNode struct {
 	pays          []*clngrpc.ListpaysPays
 	xpayCalls     int
 	xpayPreimage  []byte // preimage Xpay reports (tests set sha256 = invoice hash)
-	xpayInvstring string // last invstring passed to Xpay
 	bkprErr       error  // when set, BkprListAccountEvents fails (Greenlight has no bookkeeper)
 	walletTxs     *clngrpc.ListtransactionsResponse
-
-	// BOLT12 offer payment mock controls
-	fetchInvoiceCalls  int
-	fetchInvoiceErr    error
-	fetchInvoiceAmount uint64
-	fetchInvoiceNote   string
-	bolt12Invoice      string
-	bolt12Hash         []byte
-	bolt12AmountMsat   uint64
 
 	// hostile-node hooks (adversarial_test.go)
 	fundsOverride    *clngrpc.ListfundsResponse
@@ -136,32 +126,13 @@ func (m *mockNode) Getinfo(ctx context.Context, req *clngrpc.GetinfoRequest) (*c
 }
 
 func (m *mockNode) Decode(ctx context.Context, req *clngrpc.DecodeRequest) (*clngrpc.DecodeResponse, error) {
-	now := uint64(time.Now().Unix())
-	lower := strings.ToLower(req.String_)
-	m.mu.Lock()
-	bolt12Invoice := m.bolt12Invoice
-	hash := append([]byte(nil), m.bolt12Hash...)
-	amount := m.bolt12AmountMsat
-	m.mu.Unlock()
-	if strings.HasPrefix(lower, "lni1") || (bolt12Invoice != "" && lower == strings.ToLower(bolt12Invoice)) {
-		if len(hash) == 0 {
-			sum := sha256.Sum256([]byte("mock-bolt12-preimage"))
-			hash = sum[:]
-		}
-		return &clngrpc.DecodeResponse{
-			ItemType:           clngrpc.DecodeResponse_BOLT12_INVOICE,
-			Valid:              true,
-			InvoiceCreatedAt:   &now,
-			InvoicePaymentHash: hash,
-			InvoiceAmountMsat:  &clngrpc.Amount{Msat: amount},
-		}, nil
-	}
 	// bolt11 only: "lnbc<amount>...<paymenthash>"
 	amountMsat := uint64(0)
 	parts := strings.Split(req.String_, ":")
 	if len(parts) == 2 {
 		amountMsat, _ = strconv.ParseUint(parts[0][5:], 10, 64)
 	}
+	now := uint64(time.Now().Unix())
 	descHash := sha256.Sum256([]byte("mock invoice"))
 	return &clngrpc.DecodeResponse{
 		ItemType:        clngrpc.DecodeResponse_BOLT11_INVOICE,
@@ -172,47 +143,21 @@ func (m *mockNode) Decode(ctx context.Context, req *clngrpc.DecodeRequest) (*cln
 	}, nil
 }
 
-func (m *mockNode) FetchInvoice(ctx context.Context, req *clngrpc.FetchinvoiceRequest) (*clngrpc.FetchinvoiceResponse, error) {
-	m.mu.Lock()
-	m.fetchInvoiceCalls++
-	if req.AmountMsat != nil {
-		m.fetchInvoiceAmount = req.AmountMsat.Msat
-	}
-	m.fetchInvoiceNote = ""
-	if req.PayerNote != nil {
-		m.fetchInvoiceNote = *req.PayerNote
-	}
-	err := m.fetchInvoiceErr
-	invoice := m.bolt12Invoice
-	m.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if invoice == "" {
-		invoice = "lni1mockbolt12invoice"
-	}
-	return &clngrpc.FetchinvoiceResponse{Invoice: invoice}, nil
-}
-
 func (m *mockNode) Xpay(ctx context.Context, req *clngrpc.XpayRequest) (*clngrpc.XpayResponse, error) {
 	m.mu.Lock()
 	m.xpayCalls++
-	m.xpayInvstring = req.Invstring
 	xerr := m.xpayErr
-	preimage := append([]byte(nil), m.xpayPreimage...)
-	bolt12Amount := m.bolt12AmountMsat
 	m.mu.Unlock()
 	if xerr != nil {
 		return nil, xerr
 	}
+	preimage := m.xpayPreimage
 	if preimage == nil {
 		preimage = []byte("mock-preimage-0123456789abcdef")
 	}
 	amount := uint64(1000)
 	if req.AmountMsat != nil {
 		amount = req.AmountMsat.Msat
-	} else if bolt12Amount > 0 {
-		amount = bolt12Amount
 	}
 	return &clngrpc.XpayResponse{
 		PaymentPreimage: preimage,
