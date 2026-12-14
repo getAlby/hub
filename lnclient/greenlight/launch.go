@@ -164,6 +164,10 @@ func Launch(ctx context.Context, cfg config.Config, eventPublisher events.EventP
 		JitMaxFeeMsat:              env.JitMaxFeeSat * 1000,
 		JitMinPaymentSizeMsat:      env.JitMinPaymentSizeSat * 1000,
 		JitMaxPaymentSizeMsat:      env.JitMaxPaymentSizeSat * 1000,
+		JitChannelsEnabled: func() bool {
+			v, _ := cfg.Get("JitChannelsEnabled", "")
+			return v != "false"
+		},
 	}
 	if signer != nil {
 		c.SignerStatusProvider = signer.Status

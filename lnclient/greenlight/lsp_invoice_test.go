@@ -67,6 +67,25 @@ func TestMakeInvoiceFallsBackWhenLspUnavailable(t *testing.T) {
 	}
 }
 
+func TestMakeInvoiceJitDisabledSkipsLsp(t *testing.T) {
+	node := newMockNode()
+	zero := uint64(0)
+	node.receivable = &zero
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	svc.config.JitChannelsEnabled = func() bool { return false }
+
+	// With JIT disabled the hub must not call the LSPS2 path. The mock node
+	// accepts a normal invoice even above its reported inbound capacity.
+	tx, err := svc.MakeInvoice(context.Background(), 100000, "no jit", "", 3600, nil)
+	if err != nil {
+		t.Fatalf("MakeInvoice: %v", err)
+	}
+	if tx == nil || tx.Invoice == "" {
+		t.Fatalf("expected a regular invoice, got %#v", tx)
+	}
+}
+
 func TestMakeInvoiceNoInboundNoLspFailsClearly(t *testing.T) {
 	node := newMockNode()
 	zero := uint64(0)

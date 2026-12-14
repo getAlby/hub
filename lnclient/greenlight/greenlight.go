@@ -76,6 +76,9 @@ type Config struct {
 	// reported to /api/jit-channels-info and the UI does not constrain input.
 	JitMinPaymentSizeMsat uint64
 	JitMaxPaymentSizeMsat uint64
+	// JitChannelsEnabled reads the Hub setting dynamically so changing it
+	// from Settings takes effect without restarting the backend.
+	JitChannelsEnabled func() bool
 
 	// OnShutdown runs last in Shutdown (Launch: stop the local signer).
 	OnShutdown func() error
@@ -515,9 +518,14 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 	}
 	myExpiry := uint64(expiry)
 
-	// Above inbound capacity: LSPS2 JIT when available (jit.go), otherwise a
-	// clear error instead of an unpayable invoice.
-	if amountMsat > 0 && throughNodePubkey == nil {
+	// Above inbound capacity: use LSPS2 JIT when enabled. When disabled,
+	// fall through to the normal invoice path (the invoice may be unpayable,
+	// matching the LDK backend's behaviour with JIT turned off).
+	jitChannelsEnabled := true
+	if g.config.JitChannelsEnabled != nil {
+		jitChannelsEnabled = g.config.JitChannelsEnabled()
+	}
+	if amountMsat > 0 && throughNodePubkey == nil && jitChannelsEnabled {
 		if inbound := g.maxReceivableMsat(ctx); amountMsat > inbound {
 			if hashOnly {
 				return nil, fmt.Errorf("an invoice with only a description_hash cannot be received above the current inbound capacity (JIT channels need a description)")
