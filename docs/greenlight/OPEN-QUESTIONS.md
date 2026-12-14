@@ -1,6 +1,6 @@
 # Greenlight backend — open questions
 
-Current for PR #2788 (`clean/greenlight`). This file tracks only decisions still needed from Alby and Blockstream. Known limitations live in [`lnclient/greenlight/README.md`](../lnclient/greenlight/README.md) and are not repeated here.
+Current for PR #2788 (`clean/greenlight`). This file tracks only decisions still needed from Alby and Blockstream. Known limitations live in [`lnclient/greenlight/README.md`](../../lnclient/greenlight/README.md) and are not repeated here.
 
 ## Alby
 
