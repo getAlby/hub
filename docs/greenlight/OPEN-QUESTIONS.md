@@ -17,9 +17,9 @@ Current for PR #2788 (`clean/greenlight`). This file tracks only decisions still
 
 ## Look ahead — BOLT12 offer payment
 
-**Current state (Alby Hub Greenlight integration):** The hosted Greenlight/CLN node natively supports BOLT12 offer creation and payment (`offer`, `fetchinvoice`, and `xpay` over `cln-grpc`). Alby Hub's Greenlight integration currently exposes creation and receive only; its payment path remains BOLT11-only. This is a Hub integration gap, not a Greenlight or CLN capability gap.
+**Current state (Alby Hub Greenlight integration):** The hosted Greenlight/CLN node natively supports BOLT12 offer creation and payment (`offer`, `fetchinvoice`, and `xpay` over `cln-grpc`). Alby Hub's Greenlight integration exposes creation, receive, and a testing-only Debug Tools command (`pay_bolt12_offer`). It has no normal payment path or transaction-history integration. This is a Hub integration gap, not a Greenlight or CLN capability gap.
 
-**Future work:** wire the existing Greenlight BOLT12 primitives into the Hub payment path for offers and raw BOLT12 invoices, including amount and fee handling, transaction-history recording, and an end-to-end test against an onion-message-capable issuer. This is deliberately out of scope for PR #2788.
+**Future work:** wire the existing Greenlight BOLT12 primitives into the normal Hub payment path for offers and raw BOLT12 invoices, including amount and fee handling, transaction-history recording, and an end-to-end test against an onion-message-capable issuer. The testing command is not a substitute for that work.
 
 ## Look ahead — Greenlight full-node export
 

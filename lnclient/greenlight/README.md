@@ -81,7 +81,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 |---|---|---|
 | Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
 | Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified) |
-| BOLT12 offers | create + pay (`pay_bolt12_offer`, testing command) | native CLN: create + pay; **Alby Hub integration: create + receive only** |
+| BOLT12 offers | create + pay (`pay_bolt12_offer`, testing command) | native CLN: create + pay; **Alby Hub integration: create + receive + testing pay command** |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |
@@ -91,7 +91,21 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 | Node availability | local | depends on Blockstream; a frozen node needs their restart |
 | Backup | seed + VSS | mnemonic in encrypted DB; `backup.json` SCB once channels exist; `.bkp` authenticated (AES-GCM) |
 | Closed channels in list | dropped | hidden once all on-chain outputs are resolved; own force-close funds shown as pending |
-| Custom node commands | some | `resolve-payment` |
+| Custom node commands | some | `resolve-payment`, `pay_bolt12_offer` |
+
+## BOLT12 offer payment (testing only)
+
+The HTTP command path supports the same testing command as LDK:
+
+```sh
+pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
+```
+
+- `amount` is in millisats and is required for amountless offers. Omit it when the offer already fixes the amount.
+- Greenlight calls `fetchinvoice`, decodes the returned BOLT12 invoice to get the payment hash, pays it with `xpay`, and verifies `sha256(preimage) == payment_hash`.
+- The command accepts offers (`lno1...`) only; raw BOLT12 invoices (`lni1...`) are rejected to match LDK.
+- The offer issuer must be reachable through onion messaging. A self-offer can fail even though the node is capable.
+- This is a Debug Tools path. It is not recorded in Hub transaction history and is not a normal Send-screen or NWC payment.
 
 ## Backups and exit strategy
 
