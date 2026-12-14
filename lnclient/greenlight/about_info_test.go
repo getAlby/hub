@@ -2,6 +2,29 @@ package greenlight
 
 import "testing"
 
+func TestGetLiquiditySourceLsps2ReadsPluginSelectedLsp(t *testing.T) {
+	node := newMockNode()
+	lsp := "034066e29e402d9cf55af1ae1026cc5adf92eed1e0e421785442f53717ad1453b0"
+	node.lspsClients = []string{lsp}
+	node.peerID = mustHex(lsp)
+	node.peerNetaddr = "64.23.159.177:9735"
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+
+	if got, want := svc.GetLiquiditySourceLsps2(), lsp+"@64.23.159.177:9735"; got != want {
+		t.Fatalf("source: got %q, want %q", got, want)
+	}
+}
+
+func TestGetLiquiditySourceLsps2Fallback(t *testing.T) {
+	svc, cleanup := newTestService(t, newMockNode())
+	defer cleanup()
+
+	if got := svc.GetLiquiditySourceLsps2(); got != greenlightLiquiditySource {
+		t.Fatalf("source: got %q, want %q", got, greenlightLiquiditySource)
+	}
+}
+
 func TestGetLiquiditySourceLsps2PaymentSizeRangeMsat(t *testing.T) {
 	svc, cleanup := newTestService(t, newMockNode())
 	defer cleanup()

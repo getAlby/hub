@@ -84,6 +84,11 @@ type mockNode struct {
 	lspInvoiceOK  bool   // when false, LspInvoice returns Unimplemented (default)
 	lspOpeningFee uint64 // advertised opening_fee_msat returned by LspInvoice
 	lspInvoiceErr error
+
+	// About-page LSPS2 source lookup controls
+	lspsClients []string // keys under ["lsps","client",...]
+	peerID      []byte   // overrides the ListPeers id
+	peerNetaddr string   // overrides the ListPeers netaddr
 }
 
 func newMockNode() *mockNode {
@@ -535,15 +540,37 @@ func (m *mockNode) NewAddr(ctx context.Context, req *clngrpc.NewaddrRequest) (*c
 }
 
 func (m *mockNode) ListPeers(ctx context.Context, req *clngrpc.ListpeersRequest) (*clngrpc.ListpeersResponse, error) {
+	id := m.peerID
+	if id == nil {
+		id = mustHex("02f1d2e5f1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d")
+	}
+	var netaddr []string
+	if m.peerNetaddr != "" {
+		netaddr = []string{m.peerNetaddr}
+	}
 	return &clngrpc.ListpeersResponse{
 		Peers: []*clngrpc.ListpeersPeers{
 			{
-				Id:          mustHex("02f1d2e5f1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d"),
+				Id:          id,
 				NumChannels: 1,
 				Connected:   true,
+				Netaddr:     netaddr,
 			},
 		},
 	}, nil
+}
+
+func (m *mockNode) ListDatastore(ctx context.Context, req *clngrpc.ListdatastoreRequest) (*clngrpc.ListdatastoreResponse, error) {
+	if len(req.Key) != 2 || req.Key[0] != "lsps" || req.Key[1] != "client" {
+		return &clngrpc.ListdatastoreResponse{}, nil
+	}
+	entries := make([]*clngrpc.ListdatastoreDatastore, 0, len(m.lspsClients))
+	for _, pubkey := range m.lspsClients {
+		entries = append(entries, &clngrpc.ListdatastoreDatastore{
+			Key: []string{"lsps", "client", pubkey},
+		})
+	}
+	return &clngrpc.ListdatastoreResponse{Datastore: entries}, nil
 }
 
 func (m *mockNode) ListNodes(ctx context.Context, req *clngrpc.ListnodesRequest) (*clngrpc.ListnodesResponse, error) {
