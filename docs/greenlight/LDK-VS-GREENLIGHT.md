@@ -190,7 +190,7 @@ This distinction matters.
 | Alby Hub with Greenlight | Yes, `MakeOffer` | Testing-only `pay_bolt12_offer` command; no normal payment path | No Hub payment path |
 | Alby Hub with LDK | Yes, `MakeOffer` | Testing command `pay_bolt12_offer` | No normal Hub payment path |
 
-The current Greenlight backend therefore has a Hub integration gap for normal payments, not a Greenlight capability gap. The testing command is documented in [`lnclient/greenlight/README.md`](../../lnclient/greenlight/README.md) and the normal-payment work remains a look-ahead item in [`docs/greenlight/OPEN-QUESTIONS.md`](OPEN-QUESTIONS.md).
+The current Greenlight backend therefore has a Hub integration gap for normal payments, not a Greenlight capability gap. The testing command is documented in [`lnclient/greenlight/README.md`](../../lnclient/greenlight/README.md) and the normal-payment work remains a look-ahead item in [`docs/greenlight/GREENLIGHT_PROJECT.md`](GREENLIGHT_PROJECT.md).
 
 ## 9. Settings, operations, and support differences
 
@@ -276,7 +276,7 @@ The comparison above was checked directly against the code:
 - LDK implementation: [`lnclient/ldk/ldk.go`](../../lnclient/ldk/ldk.go), plus event and logger files.
 - Greenlight implementation: [`lnclient/greenlight`](../../lnclient/greenlight).
 - Greenlight capabilities and limits: [`lnclient/greenlight/README.md`](../../lnclient/greenlight/README.md) and [`lnclient/greenlight/ARCHITECTURE.md`](../../lnclient/greenlight/ARCHITECTURE.md).
-- BOLT12 look-ahead: [`docs/greenlight/OPEN-QUESTIONS.md`](OPEN-QUESTIONS.md).
+- BOLT12 look-ahead: [`docs/greenlight/GREENLIGHT_PROJECT.md`](GREENLIGHT_PROJECT.md).
 - Official LDK diff: `git diff upstream/master -- lnclient/ldk` is empty in this snapshot.
 - Greenlight build status: branch `clean/greenlight` at the snapshot commit; live binary label `v1.24.8-greenlight.rc4`.
 
