@@ -83,7 +83,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 |---|---|---|
 | Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
 | Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified) |
-| BOLT12 offer payment | testing custom command (`pay_bolt12_offer`) | testing custom command (`pay_bolt12_offer`): hosted CLN's `fetchinvoice`/`xpay`, verified preimage; not recorded in Hub history |
+| BOLT12 offer payment | Send screen + testing command | Send screen (`lno1`/`lni1`) and Debug Tools (`pay_bolt12_offer`): hosted CLN's `fetchinvoice`/`xpay`, verified preimage; not recorded in Hub history |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |
@@ -98,7 +98,9 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 ## Testing BOLT12 offer payment
 
 The hosted node supports receiving BOLT12 offers through the normal receive
-flow. For paying an offer, use the testing-only node command:
+flow. Pasting an `lno1...` offer (or an `lni1...` invoice) into **Send** opens
+the BOLT12 payment page; the amount field can be left empty when the offer
+already fixes it. The same operation is available as the Debug Tools command:
 
 ```sh
 pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
@@ -110,8 +112,8 @@ pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
   to get the payment hash, pays it with `xpay`, and verifies
   `sha256(preimage) == payment_hash`. The node needs an onion-message-capable
   route; if `fetchinvoice` cannot reach the offer, nothing is paid.
-- This is a Debug Tools path, like LDK's `pay_bolt12_offer`; it is not recorded
-  in the Hub transaction list. Normal Hub/NWC payments remain BOLT11-only.
+- This is not recorded in the Hub transaction list. Normal NWC payments remain
+  BOLT11-only.
 
 ## Backups and exit strategy
 
