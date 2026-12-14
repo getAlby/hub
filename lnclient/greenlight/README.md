@@ -81,7 +81,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 |---|---|---|
 | Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
 | Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified) |
-| BOLT12 offer payment | testing custom command | **no Hub path**: hosted CLN's `xpay` accepts offers, but the Hub payment path and Greenlight `SendPaymentSync` decode/validate BOLT11 only |
+| BOLT12 offer payment | testing custom command (`pay_bolt12_offer`) | testing custom command (`pay_bolt12_offer`): hosted CLN's `fetchinvoice`/`xpay`, verified preimage; not recorded in Hub history |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |
@@ -91,7 +91,24 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 | Node availability | local | depends on Blockstream; a frozen node needs their restart |
 | Backup | seed + VSS | mnemonic in encrypted DB; `backup.json` SCB once channels exist; `.bkp` authenticated (AES-GCM) |
 | Closed channels in list | dropped | hidden once all on-chain outputs are resolved; own force-close funds shown as pending |
-| Custom node commands | some | `resolve-payment` |
+| Custom node commands | some | `resolve-payment`, `pay_bolt12_offer` |
+
+## Testing BOLT12 offer payment
+
+The hosted node supports receiving BOLT12 offers through the normal receive
+flow. For paying an offer, use the testing-only node command:
+
+```sh
+pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
+```
+
+- `amount` is in millisats. It is required for amountless offers; omit it when
+  the offer already fixes the amount.
+- The backend calls `fetchinvoice` first, decodes the returned BOLT12 invoice
+  to get the payment hash, pays it with `xpay`, and verifies
+  `sha256(preimage) == payment_hash`.
+- This is a Debug Tools path, like LDK's `pay_bolt12_offer`; it is not recorded
+  in the Hub transaction list. Normal Hub/NWC payments remain BOLT11-only.
 
 ## Backups and exit strategy
 
