@@ -108,7 +108,8 @@ pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
   the offer already fixes the amount.
 - The backend calls `fetchinvoice` first, decodes the returned BOLT12 invoice
   to get the payment hash, pays it with `xpay`, and verifies
-  `sha256(preimage) == payment_hash`.
+  `sha256(preimage) == payment_hash`. The node needs an onion-message-capable
+  route; if `fetchinvoice` cannot reach the offer, nothing is paid.
 - This is a Debug Tools path, like LDK's `pay_bolt12_offer`; it is not recorded
   in the Hub transaction list. Normal Hub/NWC payments remain BOLT11-only.
 
