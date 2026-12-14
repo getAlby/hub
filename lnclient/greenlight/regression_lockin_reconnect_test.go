@@ -3,6 +3,7 @@ package greenlight
 import (
 	"context"
 	"encoding/hex"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,5 +145,109 @@ func TestB1_DiscoversPeerAddressForDisconnectedLockin(t *testing.T) {
 	node.mu.Unlock()
 	if calls != 1 || len(addrs) != 1 || addrs[0] != "1.2.3.4:9735" {
 		t.Fatalf("want one reconnect to the graph address, got calls=%d addrs=%v", calls, addrs)
+	}
+}
+
+func TestB1_RefreshesSavedSocketAfterConnectPeer(t *testing.T) {
+	oldInterval := lockinReconnectInterval
+	lockinReconnectInterval = time.Hour
+	defer func() { lockinReconnectInterval = oldInterval }()
+
+	node := newMockNode()
+	c := disconnectedLockinChan("839989x7x0", validPeer)
+	node.channelsOverride = &clngrpc.ListpeerchannelsResponse{
+		Channels: []*clngrpc.ListpeerchannelsChannels{c},
+	}
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	svc.eventPublisher = &capturePublisher{}
+
+	if err := svc.ConnectPeer(context.Background(), &lnclient.ConnectPeerRequest{
+		Pubkey: validPeer, Address: "44.232.61.181", Port: 9831,
+	}); err != nil {
+		t.Fatalf("first ConnectPeer: %v", err)
+	}
+	st, _ := svc.loadChannelState()
+	if err := svc.channelMonitorTick(context.Background(), st, false); err != nil {
+		t.Fatalf("first monitor tick: %v", err)
+	}
+	key := hex.EncodeToString(c.ChannelId)
+	if got := st.Channels[key].PeerAddress; got != "44.232.61.181:9831" {
+		t.Fatalf("first address: %q", got)
+	}
+
+	// The peer moved: ConnectPeer captured B, but the existing channel record
+	// still holds A. The next monitor pass must adopt B.
+	if err := svc.ConnectPeer(context.Background(), &lnclient.ConnectPeerRequest{
+		Pubkey: validPeer, Address: "64.23.159.177", Port: 9735,
+	}); err != nil {
+		t.Fatalf("second ConnectPeer: %v", err)
+	}
+	if err := svc.channelMonitorTick(context.Background(), st, false); err != nil {
+		t.Fatalf("second monitor tick: %v", err)
+	}
+	if got := st.Channels[key].PeerAddress; got != "64.23.159.177:9735" {
+		t.Fatalf("stale peer address kept: %q", got)
+	}
+}
+
+func TestB1_UppercasePeerIDUsesSavedSocket(t *testing.T) {
+	node := newMockNode()
+	c := disconnectedLockinChan("839989x7x0", validPeer)
+	node.channelsOverride = &clngrpc.ListpeerchannelsResponse{
+		Channels: []*clngrpc.ListpeerchannelsChannels{c},
+	}
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	svc.eventPublisher = &capturePublisher{}
+
+	if err := svc.ConnectPeer(context.Background(), &lnclient.ConnectPeerRequest{
+		Pubkey: strings.ToUpper(validPeer), Address: "44.232.61.181", Port: 9831,
+	}); err != nil {
+		t.Fatalf("ConnectPeer: %v", err)
+	}
+	st, _ := svc.loadChannelState()
+	if err := svc.channelMonitorTick(context.Background(), st, false); err != nil {
+		t.Fatalf("monitor tick: %v", err)
+	}
+	key := hex.EncodeToString(c.ChannelId)
+	if got := st.Channels[key].PeerAddress; got != "44.232.61.181:9831" {
+		t.Fatalf("uppercase peer key did not find saved socket: %q", got)
+	}
+}
+
+func TestB1_AutoCloseRequiresConnectedPeer(t *testing.T) {
+	node := newMockNode()
+	c := disconnectedLockinChan("839989x7x0", validPeer)
+	node.channelsOverride = &clngrpc.ListpeerchannelsResponse{
+		Channels: []*clngrpc.ListpeerchannelsChannels{c},
+	}
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+	svc.config.AutoCloseStuckLockin = true
+	svc.eventPublisher = &capturePublisher{}
+
+	st, _ := svc.loadChannelState()
+	key := hex.EncodeToString(c.ChannelId)
+	st.Channels[key] = &channelRecord{
+		PeerId:      validPeer,
+		StuckSent:   true,
+		IsOutbound:  true,
+		PeerAddress: "44.232.61.181:9831",
+	}
+
+	if err := svc.channelMonitorTick(context.Background(), st, false); err != nil {
+		t.Fatalf("disconnected monitor tick: %v", err)
+	}
+	if len(node.closeIDs) != 0 {
+		t.Fatalf("closed a channel whose peer was disconnected: %v", node.closeIDs)
+	}
+
+	c.PeerConnected = true
+	if err := svc.channelMonitorTick(context.Background(), st, false); err != nil {
+		t.Fatalf("connected monitor tick: %v", err)
+	}
+	if len(node.closeIDs) != 1 {
+		t.Fatalf("expected exactly one close after reconnect, got %v", node.closeIDs)
 	}
 }

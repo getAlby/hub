@@ -37,6 +37,12 @@ type Env struct {
 	NodeURI       string `envconfig:"GREENLIGHT_NODE_URI"`
 	ServerName    string `envconfig:"GREENLIGHT_SERVER_NAME"`
 	SignerDataDir string `envconfig:"GREENLIGHT_SIGNER_DATA_DIR"`
+	// ConnectOnly selects the preconfigured path even when the Hub has a
+	// mnemonic (shared key initialization creates one during setup). Without
+	// it, existing GREENLIGHT_CREDS_PATH/GREENLIGHT_NODE_URI also select the
+	// preconfigured path; product provisioning remains the default for a
+	// mnemonic-only setup.
+	ConnectOnly bool `envconfig:"GREENLIGHT_CONNECT_ONLY"`
 	// LSPS2 JIT channel limits (see Config).
 	JitMaxFeeSat               uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_SAT"`
 	JitMaxFeePercent           uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_PERCENT"`
@@ -85,7 +91,7 @@ func Launch(ctx context.Context, cfg config.Config, eventPublisher events.EventP
 
 	workdir := filepath.Join(cfg.GetEnv().Workdir, "greenlight")
 	mnemonic, _ := cfg.Get("Mnemonic", encryptionKey)
-	product := mnemonic != ""
+	product := useProductProvisioning(mnemonic, env)
 	signerDir := workdir
 	if !product && env.SignerDataDir != "" {
 		signerDir = env.SignerDataDir
@@ -181,6 +187,17 @@ func Launch(ctx context.Context, cfg config.Config, eventPublisher events.EventP
 		return nil, err
 	}
 	return svc, nil
+}
+
+// useProductProvisioning decides whether Launch should register/recover a
+// node from the Hub mnemonic. Existing connect credentials take precedence:
+// setup creates a mnemonic even in the preconfigured path, so mnemonic
+// presence alone is not a safe mode selector.
+func useProductProvisioning(mnemonic string, env Env) bool {
+	if mnemonic == "" {
+		return false
+	}
+	return !env.ConnectOnly && env.CredsPath == "" && env.NodeURI == ""
 }
 
 func startSigner(ctx context.Context, dir, network string, env Env, pub events.EventPublisher) (*GreenlightSignerService, error) {

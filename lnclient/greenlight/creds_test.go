@@ -1,6 +1,7 @@
 package greenlight
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -27,6 +28,53 @@ func testCertPEM(t *testing.T, cn string) []byte {
 		t.Fatal(err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestEnsureProvisionedRecoversWithoutCertificate(t *testing.T) {
+	priv, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := hex.EncodeToString(priv.PubKey().SerializeCompressed())
+	cert := testCertPEM(t, "GL /users/"+pub)
+	var b []byte
+	b = protowire.AppendTag(b, 1, protowire.VarintType)
+	b = protowire.AppendVarint(b, 1)
+	for i, v := range [][]byte{cert, []byte("KEY"), []byte("CA"), []byte("RUNE")} {
+		b = protowire.AppendTag(b, protowire.Number(i+2), protowire.BytesType)
+		b = protowire.AppendBytes(b, v)
+	}
+	fixture := filepath.Join(t.TempDir(), "credentials.gfs")
+	if err := os.WriteFile(fixture, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := provisionTestGlcli(t, "#!/bin/sh\necho \"$@\" >> \"$GL_PROVISION_TEST_ARGS\"\nif [ \"$6\" = \"recover\" ]; then cp \"$GL_PROVISION_TEST_CREDS\" \"$2/credentials.gfs\"; echo Recovered; exit 0; fi\nexit 1\n")
+	t.Setenv("GL_PROVISION_TEST_ARGS", argsFile)
+	t.Setenv("GL_PROVISION_TEST_CREDS", fixture)
+
+	dataDir := t.TempDir()
+	_, uri, err := EnsureProvisioned(context.Background(), ProvisionOptions{
+		DataDir: dataDir, Network: "bitcoin", GlcliPath: bin,
+		Mnemonic: provisionTestMnemonic,
+	})
+	if err != nil {
+		t.Fatalf("certificate-free recovery failed: %v", err)
+	}
+	if !strings.HasPrefix(uri, "gl1") {
+		t.Fatalf("unexpected node URI %q", uri)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "scheduler recover") {
+		t.Fatalf("recovery was not attempted: %s", args)
+	}
+	if strings.Contains(string(args), "scheduler register") {
+		t.Fatalf("register ran for an existing node: %s", args)
+	}
 }
 
 func TestExtractDeviceCreds(t *testing.T) {

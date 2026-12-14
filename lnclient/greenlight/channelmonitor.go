@@ -40,6 +40,7 @@ var channelMonitorInterval = 30 * time.Second
 var lockinReconnectInterval = 2 * time.Minute
 
 const lockinReconnectTimeout = 5 * time.Second
+const lockinCloseTimeout = 10 * time.Second
 
 type channelRecord struct {
 	PeerId        string `json:"peer_id"`
@@ -52,6 +53,7 @@ type channelRecord struct {
 	IsOutbound    bool   `json:"is_outbound,omitempty"`
 	Public        bool   `json:"public,omitempty"`
 	PeerAddress   string `json:"peer_address,omitempty"`
+	PeerAddressAt int64  `json:"peer_address_at,omitempty"`
 	LastConnectAt int64  `json:"last_connect_at,omitempty"`
 }
 
@@ -160,6 +162,13 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 			changed = true
 		}
 		rec.PeerId = hex.EncodeToString(c.PeerId)
+		if addr, at := g.peerAddressWithTime(rec.PeerId); addr != "" && at.UnixNano() > rec.PeerAddressAt {
+			if addr != rec.PeerAddress {
+				rec.PeerAddress = addr
+				changed = true
+			}
+			rec.PeerAddressAt = at.UnixNano()
+		}
 		if rec.PeerAddress == "" {
 			rec.PeerAddress = g.peerAddress(rec.PeerId)
 			if rec.PeerAddress != "" {
@@ -194,9 +203,14 @@ func (g *GreenlightService) channelMonitorTick(ctx context.Context, st *channelM
 			}
 		}
 		if rec.StuckSent && !rec.AutoClosed && g.config.AutoCloseStuckLockin && isAwaitingLockin(c.State) && c.PeerConnected && rec.IsOutbound && len(c.Htlcs) == 0 {
-			rec.AutoClosed = true // one attempt; a failure is logged and left to the operator
-			changed = true
-			g.autoCloseStuckLockin(rctx, c, key)
+			// Use a fresh deadline for the close: reconnect attempts share
+			// the tick context and can exhaust it before this channel.
+			closeCtx, closeCancel := context.WithTimeout(ctx, lockinCloseTimeout)
+			if g.autoCloseStuckLockin(closeCtx, c, key) {
+				rec.AutoClosed = true // successful attempt; never repeat
+				changed = true
+			}
+			closeCancel()
 		}
 
 		switch {
@@ -448,11 +462,12 @@ func (g *GreenlightService) publishLockinStuck(rec *channelRecord, channelID str
 // autoCloseStuckLockin is the opt-in recovery for B1. A cooperative close of a
 // channel that was never locked in moves only our own funding output back to
 // the wallet (no HTLCs, no state to lose); the live testnet close took 2 s.
-func (g *GreenlightService) autoCloseStuckLockin(ctx context.Context, c *clngrpc.ListpeerchannelsChannels, channelID string) {
+func (g *GreenlightService) autoCloseStuckLockin(ctx context.Context, c *clngrpc.ListpeerchannelsChannels, channelID string) bool {
 	log := logger.Logger.WithFields(logrus.Fields{"channel_id": channelID, "counterparty_node_id": hex.EncodeToString(c.PeerId)})
 	if _, err := g.client.Close(ctx, &clngrpc.CloseRequest{Id: channelID}); err != nil {
 		log.WithError(sanitizeNodeError(err)).Error("greenlight: automatic cooperative close of a stuck channel failed; close it manually")
-		return
+		return false
 	}
 	log.Warn("greenlight: stuck channel closed cooperatively (GREENLIGHT_AUTO_CLOSE_STUCK_LOCKIN); reopen it")
+	return true
 }

@@ -71,7 +71,9 @@ func TestEnsureProvisionedWithoutUsableCertRefusesToRegister(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLogs(t)
-			bin, envFile := captureEnvGlcli(t)
+			argsFile := filepath.Join(t.TempDir(), "args")
+			bin := provisionTestGlcli(t, "#!/bin/sh\necho \"$@\" > \"$GL_PROVISION_TEST_ARGS\"\nexit 1\n")
+			t.Setenv("GL_PROVISION_TEST_ARGS", argsFile)
 			t.Setenv("GL_NOBODY_CRT", c[0])
 			t.Setenv("GL_NOBODY_KEY", c[1])
 
@@ -82,8 +84,15 @@ func TestEnsureProvisionedWithoutUsableCertRefusesToRegister(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "GL_NOBODY_CRT and GL_NOBODY_KEY required to register a greenlight node") {
 				t.Fatalf("expected the registration error, got %v", err)
 			}
-			if _, statErr := os.Stat(envFile); !os.IsNotExist(statErr) {
-				t.Fatal("glcli ran although no usable certificate was available")
+			args, statErr := os.ReadFile(argsFile)
+			if statErr != nil {
+				t.Fatal("glcli did not attempt certificate-free recovery")
+			}
+			if !strings.Contains(string(args), "scheduler recover") {
+				t.Fatalf("recovery was not attempted: %s", args)
+			}
+			if strings.Contains(string(args), "scheduler register") {
+				t.Fatalf("register ran without a usable certificate: %s", args)
 			}
 			warnings := strings.Count(logs.String(), "ignoring the developer certificate")
 			if name == "both unset" {

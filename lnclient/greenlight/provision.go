@@ -393,28 +393,44 @@ func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, no
 	}
 
 	if needRegister {
-		if nobodyCrt == "" || nobodyKey == "" {
-			return "", "", fmt.Errorf("GL_NOBODY_CRT and GL_NOBODY_KEY required to register a greenlight node")
-		}
-		logger.Logger.Info("Registering greenlight node via glcli")
-		out, regErr := run("-d", dataDir, "-n", network, "scheduler", "register")
-		// glcli can exit 0 while still printing "Failed to register node"
-		// (node already exists). Treat missing credentials.gfs as failure
-		// and fall through to recover — that is the mnemonic reinstall path.
-		if _, statErr := os.Stat(credsBlob); statErr != nil {
-			if regErr == nil {
-				regErr = fmt.Errorf("register left no credentials.gfs: %s", strings.TrimSpace(out))
+		// A mnemonic restore must not require a developer certificate. Try
+		// scheduler recovery first; the certificate is only needed to
+		// register a brand-new node.
+		logger.Logger.Info("Attempting to recover existing greenlight node")
+		out, recErr := run("-d", dataDir, "-n", network, "scheduler", "recover")
+		if recErr == nil {
+			if _, statErr := os.Stat(credsBlob); statErr != nil {
+				recErr = fmt.Errorf("recover left no credentials.gfs: %s", strings.TrimSpace(out))
 			}
 		}
-		if regErr != nil {
-			logger.Logger.WithError(regErr).Warn("register failed, trying recover")
-			out2, recErr := run("-d", dataDir, "-n", network, "scheduler", "recover")
-			if recErr != nil {
-				return "", "", fmt.Errorf("register failed (%v); recover failed: %w\nregister: %s\nrecover: %s", regErr, recErr, out, out2) // outputs are sanitized
-			}
+		if recErr == nil {
 			logger.Logger.Info("Recovered greenlight device credentials")
 		} else {
-			logger.Logger.WithField("out", out).Info("Registered greenlight node") // sanitized
+			logger.Logger.WithError(recErr).Warn("recover failed")
+			if nobodyCrt == "" || nobodyKey == "" {
+				return "", "", fmt.Errorf("GL_NOBODY_CRT and GL_NOBODY_KEY required to register a greenlight node (recovery failed: %v)", recErr)
+			}
+
+			logger.Logger.Info("Registering greenlight node via glcli")
+			out, regErr := run("-d", dataDir, "-n", network, "scheduler", "register")
+			// glcli can exit 0 while still printing "Failed to register node"
+			// (node already exists). Treat missing credentials.gfs as failure
+			// and fall through to recover — that is the mnemonic reinstall path.
+			if _, statErr := os.Stat(credsBlob); statErr != nil {
+				if regErr == nil {
+					regErr = fmt.Errorf("register left no credentials.gfs: %s", strings.TrimSpace(out))
+				}
+			}
+			if regErr != nil {
+				logger.Logger.WithError(regErr).Warn("register failed, trying recover")
+				out2, recErr2 := run("-d", dataDir, "-n", network, "scheduler", "recover")
+				if recErr2 != nil {
+					return "", "", fmt.Errorf("register failed (%v); recover failed: %w\nregister: %s\nrecover: %s", regErr, recErr2, out, out2) // outputs are sanitized
+				}
+				logger.Logger.Info("Recovered greenlight device credentials")
+			} else {
+				logger.Logger.WithField("out", out).Info("Registered greenlight node") // sanitized
+			}
 		}
 	}
 

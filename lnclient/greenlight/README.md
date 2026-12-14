@@ -28,10 +28,13 @@ vendor lock-in.
 **Product path** — the hub wizard registers a new node from a 12-word mnemonic,
 extracts credentials, and starts the signer under supervision.
 
-**Preconfigured path** — point the hub at existing credentials and a node URI:
+**Preconfigured path** — point the hub at existing credentials and a node URI.
+Setting either environment path selects this mode even when the Hub has a
+mnemonic; `GREENLIGHT_CONNECT_ONLY=true` makes the choice explicit:
 
 ```sh
 LN_BACKEND_TYPE=GREENLIGHT
+GREENLIGHT_CONNECT_ONLY=true
 GREENLIGHT_CREDS_PATH=/path/to/greenlight-creds
 GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 ```

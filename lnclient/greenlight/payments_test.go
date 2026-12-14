@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -273,9 +274,11 @@ func TestPaidInvoiceFallbackWhenLookupFails(t *testing.T) {
 	svc, cleanup := newTestService(t, node)
 	defer cleanup()
 	paidAt := uint64(time.Now().Unix())
+	preimage := bytes.Repeat([]byte{0x42}, 32)
+	hash := sha256.Sum256(preimage)
 	resp := &clngrpc.WaitanyinvoiceResponse{
-		PaymentHash:        []byte("01234567890123456789012345678901"),
-		PaymentPreimage:    []byte("preimagepreimagepreimagepreimage"),
+		PaymentHash:        hash[:],
+		PaymentPreimage:    preimage,
 		AmountMsat:         &clngrpc.Amount{Msat: 50_000_000},
 		AmountReceivedMsat: &clngrpc.Amount{Msat: 47_500_000},
 		PaidAt:             &paidAt,
@@ -287,6 +290,49 @@ func TestPaidInvoiceFallbackWhenLookupFails(t *testing.T) {
 	}
 	if tx.AmountMsat != 47_500_000 || tx.FeesPaidMsat != 2_500_000 {
 		t.Fatalf("amounts %d/%d", tx.AmountMsat, tx.FeesPaidMsat)
+	}
+}
+
+func TestPaidInvoiceUsesWaitPreimageWhenLookupProofIsInvalid(t *testing.T) {
+	node := newMockNode()
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+
+	invoice, err := svc.MakeInvoice(context.Background(), 100000, "lookup-proof", "", 3600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.markPaid(invoice.PaymentHash)
+	hashBytes, err := hex.DecodeString(invoice.PaymentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	correctPreimage := append([]byte(nil), node.preimages[invoice.PaymentHash]...)
+	if len(correctPreimage) != 32 {
+		t.Fatalf("bad fixture preimage (%d bytes)", len(correctPreimage))
+	}
+	node.mu.Lock()
+	node.invoices[invoice.PaymentHash].PaymentPreimage = bytes.Repeat([]byte{0x99}, 32)
+	node.mu.Unlock()
+
+	paidAt := uint64(time.Now().Unix())
+	resp := &clngrpc.WaitanyinvoiceResponse{
+		PaymentHash:        hashBytes,
+		PaymentPreimage:    correctPreimage,
+		AmountMsat:         &clngrpc.Amount{Msat: 100000},
+		AmountReceivedMsat: &clngrpc.Amount{Msat: 100000},
+		PaidAt:             &paidAt,
+		Status:             clngrpc.WaitanyinvoiceResponse_PAID,
+	}
+	tx := svc.paidInvoiceTransaction(svc.ctx, resp)
+	if tx == nil {
+		t.Fatal("valid WaitAnyInvoice proof was discarded")
+	}
+	if !validIncomingPreimage(tx) {
+		t.Fatalf("returned transaction has invalid proof: %q", tx.Preimage)
+	}
+	if tx.Preimage != hex.EncodeToString(correctPreimage) {
+		t.Fatalf("preimage: got %q, want wait proof", tx.Preimage)
 	}
 }
 

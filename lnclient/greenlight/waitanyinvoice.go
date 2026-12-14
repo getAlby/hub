@@ -215,15 +215,16 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 	for attempt := 0; attempt < 3; attempt++ {
 		tx, err := g.LookupInvoice(ctx, hash)
 		if err == nil {
-			if tx.Preimage == "" {
-				tx.Preimage = hex.EncodeToString(resp.PaymentPreimage)
+			waitPreimage := hex.EncodeToString(resp.PaymentPreimage)
+			if !validPreimage(hash, tx.Preimage) && validPreimage(hash, waitPreimage) {
+				logger.Logger.WithField("payment_hash", hash).Warn("LookupInvoice returned an invalid preimage; using the WaitAnyInvoice proof")
+				tx.Preimage = waitPreimage
 			}
-			if tx.Preimage == "" {
-				// The hub cannot record a payment without its preimage and
-				// the pump would skip it for good, so treat it like a failed
-				// lookup: do not publish, do not advance, retry.
+			if !validPreimage(hash, tx.Preimage) {
+				// Neither proof is valid. Do not let the caller advance
+				// the cursor and lose the payment; retry the lookup.
 				g.incomingPreimageMissing.Store(true)
-				logger.Logger.WithField("payment_hash", hash).Error("Hosted node reported a paid invoice without its preimage; not crediting, will retry")
+				logger.Logger.WithField("payment_hash", hash).Error("Hosted node reported a paid invoice without a valid preimage; not crediting, will retry")
 				return nil
 			}
 			g.incomingPreimageMissing.Store(false)
@@ -235,6 +236,10 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 		}
 	}
 	if len(resp.PaymentHash) == 0 || len(resp.PaymentPreimage) == 0 || resp.AmountReceivedMsat == nil {
+		return nil
+	}
+	if !validPreimage(hash, hex.EncodeToString(resp.PaymentPreimage)) {
+		logger.Logger.WithField("payment_hash", hash).Error("WaitAnyInvoice returned an invalid preimage; not crediting")
 		return nil
 	}
 	now := time.Now().Unix()

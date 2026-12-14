@@ -147,8 +147,9 @@ type GreenlightService struct {
 	// peer sockets captured by ConnectPeer. A private channel has no
 	// gossip address, so this is the only way to re-establish the peer
 	// after the link drops before the channel has locked in.
-	peerMtx   sync.Mutex
-	peerAddrs map[string]string
+	peerMtx    sync.Mutex
+	peerAddrs  map[string]string
+	peerAddrAt map[string]time.Time
 }
 
 func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublisher, workDir string, config Config) (lnclient.LNClient, error) {
@@ -202,6 +203,7 @@ func NewGreenlightService(ctx context.Context, eventPublisher events.EventPublis
 		workDir:        workDir,
 		jitPending:     make(map[string]jitInvoiceRecord),
 		peerAddrs:      make(map[string]string),
+		peerAddrAt:     make(map[string]time.Time),
 	}
 	svc.loadJitPending()
 
@@ -1109,7 +1111,8 @@ func (g *GreenlightService) ConnectPeer(ctx context.Context, connectPeerRequest 
 	// safely set both via the generated Go struct. Send the socket address
 	// as the host field instead; CLN will parse host:port itself.
 	socket := fmt.Sprintf("%s:%d", connectPeerRequest.Address, connectPeerRequest.Port)
-	if err := g.connectPeerRPC(ctx, connectPeerRequest.Pubkey, socket, connectPeerTimeout); err != nil {
+	err := g.connectPeerRPC(ctx, connectPeerRequest.Pubkey, socket, connectPeerTimeout)
+	if err != nil {
 		logger.Logger.WithError(err).Error("Failed to connect peer")
 		return err
 	}
@@ -1151,13 +1154,24 @@ func (g *GreenlightService) rememberPeerAddress(pubkey, socket string) {
 	if g.peerAddrs == nil {
 		g.peerAddrs = make(map[string]string)
 	}
-	g.peerAddrs[pubkey] = socket
+	if g.peerAddrAt == nil {
+		g.peerAddrAt = make(map[string]time.Time)
+	}
+	key := strings.ToLower(pubkey)
+	g.peerAddrs[key] = socket
+	g.peerAddrAt[key] = time.Now()
 }
 
 func (g *GreenlightService) peerAddress(pubkey string) string {
+	addr, _ := g.peerAddressWithTime(pubkey)
+	return addr
+}
+
+func (g *GreenlightService) peerAddressWithTime(pubkey string) (string, time.Time) {
 	g.peerMtx.Lock()
 	defer g.peerMtx.Unlock()
-	return g.peerAddrs[pubkey]
+	key := strings.ToLower(pubkey)
+	return g.peerAddrs[key], g.peerAddrAt[key]
 }
 
 func (g *GreenlightService) OpenChannel(ctx context.Context, openChannelRequest *lnclient.OpenChannelRequest) (*lnclient.OpenChannelResponse, error) {
