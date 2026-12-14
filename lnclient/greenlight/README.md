@@ -17,7 +17,7 @@ stay local. Every other backend bundles both together:
 | Bark | Cloud | Cloud (custodial) |
 | **Greenlight** | **Cloud** | **Local** |
 
-You get CLN's full feature set (bolt12 offers, keysend, plugins) without disk
+You get CLN's core features (BOLT12 receive, keysend, plugins) without disk
 management, uptime worry, or channel operations. Channels are provisioned
 automatically by Blockstream's LSP. If the platform disappears tomorrow, the
 same 32-byte seed that runs your signer boots a standalone CLN node — no
@@ -80,7 +80,8 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 | Area | LDK | Greenlight |
 |---|---|---|
 | Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
-| Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified; **hosted pay currently broken** — see blockers root-cause) |
+| Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified) |
+| BOLT12 offer payment | testing custom command | **no Hub path**: hosted CLN's `xpay` accepts offers, but the Hub payment path and Greenlight `SendPaymentSync` decode/validate BOLT11 only |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |

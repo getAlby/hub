@@ -11,10 +11,9 @@ Current for PR #2788 (`clean/greenlight`). This file tracks only decisions still
 ## Blockstream (@cdecker)
 
 1. **Hold invoices:** Can hosted nodes expose `HtlcAccepted` (or `SubscribeHtlcEvents` through `cln-grpc`/`gl-plugin`)? This is the main parity gap with LDK/CLN.
-2. **BOLT12 payment:** `cln-grpc` has no `PayOffer` RPC. Can Greenlight add it so CLN and Greenlight can pay BOLT12 offers, as LDK can?
-3. **Signer integration:** Is supervising `glcli signer run` with a health check, SIGTERM→SIGKILL, and orphan reaping the expected integration model?
-4. **glcli distribution:** Can there be an official binary distribution channel with reproducible SHA-256 hashes for each release? The Hub pins the hash.
-5. **Maintenance/SLA:** Who maintains the backend long-term, and what support applies to frozen nodes and certificate rotation?
+2. **Signer integration:** Is supervising `glcli signer run` with a health check, SIGTERM→SIGKILL, and orphan reaping the expected integration model?
+3. **glcli distribution:** Can there be an official binary distribution channel with reproducible SHA-256 hashes for each release? The Hub pins the hash.
+4. **Maintenance/SLA:** Who maintains the backend long-term, and what support applies to frozen nodes and certificate rotation?
 
 ## Look ahead — Greenlight full-node export
 
