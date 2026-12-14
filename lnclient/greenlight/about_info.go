@@ -35,6 +35,9 @@ const (
 
 // GetLiquiditySourceLsps2 implements the api.lsps2SourceProvider capability.
 func (g *GreenlightService) GetLiquiditySourceLsps2() string {
+	if g.client == nil {
+		return greenlightLiquiditySource
+	}
 	if g.config.Lsps2LspNodeId != "" {
 		return g.lsps2SourceForPubkey(g.config.Lsps2LspNodeId)
 	}
