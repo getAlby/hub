@@ -89,6 +89,7 @@ import LnurlPay from "src/screens/wallet/send/LnurlPay";
 import OnchainSend from "src/screens/wallet/send/Onchain";
 import OnchainSuccess from "src/screens/wallet/send/OnchainSuccess";
 import PaymentSuccess from "src/screens/wallet/send/PaymentSuccess";
+import PayOffer from "src/screens/wallet/send/PayOffer";
 import ZeroAmount from "src/screens/wallet/send/ZeroAmount";
 import Swap from "src/screens/wallet/swap";
 import AutoSwap from "src/screens/wallet/swap/AutoSwap";
@@ -204,6 +205,11 @@ const routes: RouteObject[] = [
               {
                 path: "confirm-payment",
                 element: <ConfirmPayment />,
+              },
+              {
+                path: "offer",
+                element: <PayOffer />,
+                handle: { crumb: () => "Pay BOLT-12 Offer" },
               },
               {
                 path: "onchain-success",

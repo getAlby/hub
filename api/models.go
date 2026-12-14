@@ -38,6 +38,7 @@ type API interface {
 	CloseChannel(ctx context.Context, peerId, channelId string, force bool) (*CloseChannelResponse, error)
 	UpdateChannel(ctx context.Context, updateChannelRequest *UpdateChannelRequest) error
 	MakeOffer(ctx context.Context, description string) (string, error)
+	PayOffer(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*PayOfferResponse, error)
 	GetNewOnchainAddress(ctx context.Context) (string, error)
 	GetUnusedOnchainAddress(ctx context.Context) (string, error)
 	SignMessage(ctx context.Context, message string) (*SignMessageResponse, error)
@@ -605,6 +606,19 @@ type PayInvoiceRequest struct {
 
 type MakeOfferRequest struct {
 	Description string `json:"description"`
+}
+
+type PayOfferRequest struct {
+	Offer      string  `json:"offer"`
+	AmountSat  *uint64 `json:"amountSat"`
+	AmountMsat *uint64 `json:"amountMsat"`
+	PayerNote  string  `json:"payerNote"`
+}
+
+type PayOfferResponse struct {
+	PaymentHash string `json:"paymentHash"`
+	Preimage    string `json:"preimage"`
+	FeeMsat     uint64 `json:"feeMsat"`
 }
 
 type MakeInvoiceRequest struct {

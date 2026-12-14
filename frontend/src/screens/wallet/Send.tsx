@@ -105,7 +105,17 @@ export default function Send() {
         }
       }
 
-      const invoice = new Invoice({ pr: recipient });
+      const paymentRequest = recipient.replace(/^lightning:/i, "").trim();
+      if (/^(lno1|lni1)/i.test(paymentRequest)) {
+        navigate(`/wallet/send/offer`, {
+          state: {
+            args: { offer: paymentRequest },
+          },
+        });
+        return;
+      }
+
+      const invoice = new Invoice({ pr: paymentRequest });
       if (invoice.satoshi === 0) {
         navigate(`/wallet/send/0-amount`, {
           state: {
