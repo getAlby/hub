@@ -713,6 +713,10 @@ func (httpSvc *HttpService) payOfferHandler(c echo.Context) error {
 	amountMsat := api.ResolveToMsat(payOfferRequest.AmountSat, payOfferRequest.AmountMsat, nil, nil)
 	response, err := httpSvc.api.PayOffer(ctx, payOfferRequest.Offer, amountMsat, payOfferRequest.PayerNote)
 	if err != nil {
+		logger.Logger.WithError(err).WithFields(logrus.Fields{
+			"offer_length": len(payOfferRequest.Offer),
+			"amount_msat":  amountMsat,
+		}).Error("Failed to pay BOLT-12 offer")
 		return c.JSON(http.StatusInternalServerError, ErrorResponse{
 			Message: fmt.Sprintf("Failed to pay BOLT-12 offer: %s", err.Error()),
 		})

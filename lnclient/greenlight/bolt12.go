@@ -12,7 +12,13 @@ import (
 	"github.com/getAlby/hub/logger"
 )
 
-const nodeCommandPayBOLT12Offer = "pay_bolt12_offer"
+const (
+	nodeCommandPayBOLT12Offer = "pay_bolt12_offer"
+	// Caddy in front of the hosted test hubs uses a 60s response-header
+	// timeout. Fail the invoice request first with a useful error instead of
+	// letting the proxy turn it into a 504.
+	bolt12FetchInvoiceTimeout = 45 * time.Second
+)
 
 // PayOfferSync pays a BOLT12 offer (or a BOLT12 invoice) on the hosted CLN
 // node. CLN's xpay accepts offers directly, but fetching the invoice first
@@ -45,8 +51,14 @@ func (g *GreenlightService) PayOfferSync(ctx context.Context, offer string, amou
 		if payerNote != "" {
 			req.PayerNote = &payerNote
 		}
-		resp, err := g.client.FetchInvoice(ctx, req)
+		fetchCtx, fetchCancel := context.WithTimeout(ctx, bolt12FetchInvoiceTimeout)
+		resp, err := g.client.FetchInvoice(fetchCtx, req)
+		fetchCancel()
 		if err != nil {
+			errText := strings.ToLower(err.Error())
+			if strings.Contains(errText, "timeout") || strings.Contains(errText, "deadline exceeded") {
+				return nil, fmt.Errorf("offer issuer did not respond to fetchinvoice (timed out); no payment was sent: %w", err)
+			}
 			return nil, fmt.Errorf("fetchinvoice failed: %w", err)
 		}
 		if resp == nil || strings.TrimSpace(resp.Invoice) == "" {
