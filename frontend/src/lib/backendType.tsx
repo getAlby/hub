@@ -12,6 +12,7 @@ import lnd from "src/assets/images/node/lnd.png";
 
 type BackendTypeConfig = {
   title: string;
+  subtitle?: string;
   icon: ReactElement;
   hasMnemonic: boolean;
   hasChannelManagement: boolean;
@@ -54,6 +55,20 @@ export const backendTypeConfigs: Record<BackendType, BackendTypeConfig> = {
     hasChannelManagement: true,
     hasNodeBackup: false,
   },
+  GREENLIGHT: {
+    title: "Greenlight",
+    subtitle: "Experimental",
+    // Official two-tone emblem on a dark badge. The emblem's white half needs
+    // a dark ground; the yellow half is Blockstream's primary Greenlight yellow.
+    icon: <GreenlightIcon />,
+    // 12-word BIP-39 is both GL node seed and Settings backup phrase
+    hasMnemonic: true,
+    // Real CLN channels on Blockstream cloud — not Bark stubs
+    hasChannelManagement: true,
+    // The Hub .bkp includes device credentials and the signer's static
+    // channel backup, so Greenlight also has a real node backup.
+    hasNodeBackup: true,
+  },
   BARK: {
     title: "Bark",
     icon: (
@@ -65,12 +80,5 @@ export const backendTypeConfigs: Record<BackendType, BackendTypeConfig> = {
     hasMnemonic: true,
     hasChannelManagement: false,
     hasNodeBackup: false,
-  },
-  GREENLIGHT: {
-    title: "Greenlight (experimental)",
-    icon: <GreenlightIcon />,
-    hasMnemonic: true,
-    hasChannelManagement: true,
-    hasNodeBackup: true,
   },
 };
