@@ -119,7 +119,7 @@ recovered once the peer force-closes, which it does not do on its own). Greenlig
 testserver does not implement it.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) covers the integration design.
-[docs/RUNBOOK.md](docs/RUNBOOK.md) covers operations and troubleshooting.
+[GREENLIGHT_PROJECT.md](../../docs/greenlight/GREENLIGHT_PROJECT.md) covers the project, verification, and open questions.
 
 
 ## Channel management

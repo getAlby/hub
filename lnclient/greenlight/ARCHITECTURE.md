@@ -204,6 +204,6 @@ device PEMs, signer.log/pid 0600; workdir, log dir 0700 and nwc.db 0600
 (patch/workdir-perms). No mnemonic, seed, password or key material found in
 logs on the reverification bench.
 
-See [ARCHITECTURE.md](../lnclient/greenlight/ARCHITECTURE.md) for the
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 full design rationale (why we integrate through `glcli`, how GL primitives
 map to the Go layer, and what operational additions we provide).
