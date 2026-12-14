@@ -85,6 +85,22 @@ func TestPayOfferSyncRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestPayOfferSyncRejectsInvoiceAmountAboveRequest(t *testing.T) {
+	node := newMockNode()
+	svc, cleanup := newTestService(t, node)
+	defer cleanup()
+
+	_, _, preimage, _ := bolt12OfferFixture(t, node, 8000)
+	node.xpayPreimage = []byte(preimage)
+	_, err := svc.PayOfferSync(context.Background(), "lno1mockoffer", 7000, "")
+	if !errors.Is(err, ErrInvalidInvoice) {
+		t.Fatalf("error = %v, want ErrInvalidInvoice", err)
+	}
+	if node.xpayCalls != 0 {
+		t.Fatalf("xpay called for an invoice above the requested amount: %d", node.xpayCalls)
+	}
+}
+
 func TestPayOfferSyncFetchinvoiceFailureDoesNotPay(t *testing.T) {
 	node := newMockNode()
 	node.fetchInvoiceErr = errors.New("no route to offer")

@@ -53,6 +53,8 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
   (network, signature, payment secret, var_onion, unknown required feature
   bits, expiry, amount). A malformed invoice once froze a live testnet node
   when the VLS signer rejected it, so such invoices are never forwarded.
+- BOLT12 offer payments are fetched, decoded, amount-capped, and
+  preimage-verified; they do not use the BOLT11 validator.
 - Every gRPC call has a deadline (30 s default, 3 min for pay/keysend).
 - Pay/keysend errors are classified: only a node-side failure with no
   pending/complete attempt marks a payment failed. Transport errors,

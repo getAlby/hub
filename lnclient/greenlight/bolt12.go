@@ -85,6 +85,9 @@ func (g *GreenlightService) PayOfferSync(ctx context.Context, offer string, amou
 	if invoiceAmount == 0 || invoiceAmount > maxAmountMsat {
 		return nil, fmt.Errorf("%w: BOLT12 invoice amount out of range", ErrInvalidInvoice)
 	}
+	if amountMsat > 0 && invoiceAmount > amountMsat {
+		return nil, fmt.Errorf("%w: BOLT12 invoice amount %d exceeds requested %d", ErrInvalidInvoice, invoiceAmount, amountMsat)
+	}
 
 	logger.Logger.WithField("payment_hash", hex.EncodeToString(paymentHash)).
 		WithField("amount_msat", invoiceAmount).
