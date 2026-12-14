@@ -15,6 +15,12 @@ Current for PR #2788 (`clean/greenlight`). This file tracks only decisions still
 3. **glcli distribution:** Can there be an official binary distribution channel with reproducible SHA-256 hashes for each release? The Hub pins the hash.
 4. **Maintenance/SLA:** Who maintains the backend long-term, and what support applies to frozen nodes and certificate rotation?
 
+## Look ahead — BOLT12 offer payment
+
+**Current state (Greenlight):** BOLT12 offers can be created and received through the normal receive flow, but they cannot be paid from Alby Hub. The Hub payment path and Greenlight `SendPaymentSync` are BOLT11-only. Hosted CLN exposes `fetchinvoice` and `xpay`, but the public `cln-grpc` API used here has no dedicated offer-payment RPC.
+
+**Future work:** add a Greenlight BOLT12 payment path for offers and raw BOLT12 invoices, including amount and fee handling, transaction-history recording, and an end-to-end test against an onion-message-capable issuer. This is deliberately out of scope for PR #2788.
+
 ## Look ahead — Greenlight full-node export
 
 **For @cdecker:** Can we offer a one-step, no-force-close move from Greenlight to self-hosted CLN using `scheduler export`?

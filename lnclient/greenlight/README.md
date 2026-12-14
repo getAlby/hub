@@ -81,6 +81,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 |---|---|---|
 | Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
 | Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified) |
+| BOLT12 offers | create + pay (`pay_bolt12_offer`, testing command) | create + receive; **payment not supported** |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |
