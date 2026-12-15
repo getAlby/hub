@@ -842,6 +842,9 @@ func (api *api) SetAutoUnlockPassword(unlockPassword string) error {
 
 func (api *api) Stop() error {
 	logger.Logger.Info("Running Stop command")
+	// clear before stopping so a stale error from a previous start
+	// does not resurface once the node is no longer running
+	api.startupError = nil
 
 	// stop the lnclient, nostr relay etc.
 	// The user will be forced to re-enter their unlock password to restart the node
@@ -1498,12 +1501,14 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	info.Currency = api.cfg.GetCurrency()
 	info.BitcoinDisplayFormat = api.cfg.GetBitcoinDisplayFormat()
 	info.StartupState = api.svc.GetStartupState()
-	if api.startupError != nil {
+	lnClient := api.svc.GetLNClient()
+	info.Running = lnClient != nil
+	// a recorded error is stale once the node is running, e.g. when a start
+	// request was rejected as busy while another start was in progress
+	if api.startupError != nil && !info.Running {
 		info.StartupError = api.startupError.Error()
 		info.StartupErrorTime = api.startupErrorTime
 	}
-	lnClient := api.svc.GetLNClient()
-	info.Running = lnClient != nil
 	info.NodeMigrationFileCreated = api.nodeMigrationFileCreated.Load()
 	info.BackendType = backendType
 	info.OAuthRedirect = !api.cfg.GetEnv().IsDefaultClientId()
