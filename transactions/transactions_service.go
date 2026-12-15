@@ -681,11 +681,14 @@ func (svc *transactionsService) LookupTransaction(ctx context.Context, paymentHa
 		tx = tx.Where("type = ?", *transactionType)
 	}
 
-	// order settled first, otherwise by created date, as there can be multiple outgoing payments
-	// for the same payment hash (if you tried to pay an invoice multiple times - e.g. the first time failed)
-	// NULL settled_at is sorted last explicitly, as Postgres sorts NULLs first in descending order
-	result := tx.Order("settled_at desc nulls last, created_at desc").Limit(1).Find(&transaction, &db.Transaction{
-		// Type:        transactionType,
+	// Keep the default settled-first ordering, with NULL settled_at sorted last on PostgreSQL.
+	order := clause.Expr{SQL: "settled_at DESC NULLS LAST, created_at DESC"}
+	if transactionType != nil && *transactionType == constants.TRANSACTION_TYPE_OUTGOING {
+		// A newer failed retry must not hide an outgoing attempt still in progress.
+		order.SQL = "CASE state WHEN ? THEN 0 WHEN ? THEN 1 WHEN ? THEN 2 ELSE 3 END, " + order.SQL
+		order.Vars = []any{constants.TRANSACTION_STATE_SETTLED, constants.TRANSACTION_STATE_PENDING, constants.TRANSACTION_STATE_FAILED}
+	}
+	result := tx.Clauses(clause.OrderBy{Expression: order}).Limit(1).Find(&transaction, &db.Transaction{
 		PaymentHash: paymentHash,
 	})
 
