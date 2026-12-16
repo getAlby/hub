@@ -21,6 +21,7 @@ import hablanews from "src/assets/suggested-apps/habla-news.png";
 import hopp from "src/assets/suggested-apps/hopp.png";
 import iris from "src/assets/suggested-apps/iris.png";
 import jumble from "src/assets/suggested-apps/jumble.png";
+import lightningEnable from "src/assets/suggested-apps/lightning-enable.png";
 import lightningMessageboard from "src/assets/suggested-apps/lightning-messageboard.png";
 import lnbits from "src/assets/suggested-apps/lnbits.png";
 import lnvps from "src/assets/suggested-apps/lnvps.png";
@@ -407,6 +408,59 @@ export const appStoreApps: AppStoreApp[] = (
       categories: ["ai"],
       webLink: "https://sats4ai.com",
       addedDate: "2026-04-21",
+    },
+    {
+      id: "lightning-enable-mcp",
+      title: "Lightning Enable MCP",
+      description: "Let your AI agent pay for L402 APIs",
+      extendedDescription:
+        "Open-source MCP server that lets AI agents pay for L402 APIs and Lightning invoices from your wallet, within a daily budget your Hub enforces. Your agent asks for a connection and you approve it here, so no connection secret is copied into the chat.",
+      logo: lightningEnable,
+      categories: ["ai"],
+      webLink: "https://github.com/refined-element/lightning-enable-mcp",
+      installGuide: (
+        <>
+          <ul className="list-inside list-decimal text-muted-foreground">
+            <li>
+              Add the MCP server to your agent, for example{" "}
+              <code className="text-foreground">uvx lightning-enable-mcp</code>{" "}
+              (
+              <ExternalLink
+                to="https://docs.lightningenable.com/products/agentic-commerce/mcp-quickstart"
+                className="font-medium text-foreground underline"
+              >
+                setup guide
+              </ExternalLink>
+              )
+            </li>
+            <li>
+              Ask your agent to{" "}
+              <span className="font-medium text-foreground">
+                connect my Lightning wallet
+              </span>
+              . It returns a link that opens Alby Hub with the connection ready
+              to approve.
+            </li>
+            <li>Check the budget and permissions, then approve</li>
+          </ul>
+        </>
+      ),
+      finalizeGuide: (
+        <>
+          <div>
+            <h3 className="font-medium">In your MCP server config</h3>
+            <ul className="list-inside list-decimal text-muted-foreground">
+              <li>
+                Set{" "}
+                <code className="text-foreground">NWC_CONNECTION_STRING</code>{" "}
+                to the connection secret above
+              </li>
+              <li>Restart the MCP server</li>
+            </ul>
+          </div>
+        </>
+      ),
+      addedDate: "2026-12-16",
     },
     {
       id: "simpleboost",
