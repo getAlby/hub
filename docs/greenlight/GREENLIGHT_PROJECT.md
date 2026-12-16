@@ -6,7 +6,7 @@
 
 ## 1. What this is
 
-Greenlight is a new Alby Hub backend. The Core Lightning node runs on Blockstream infrastructure, while the VLS signer and the spending keys stay on the user's Hub. No other Alby Hub backend separates the node from the keys in this way:
+Greenlight is a new Alby Hub backend. The Core Lightning node runs on Blockstream infrastructure, while the VLS signer (the local signer, which signs with the spending keys) and the spending keys stay on the user's Hub. No other Alby Hub backend separates the node from the keys in this way:
 
 | Backend | Node | Keys |
 |---|---|---|
@@ -14,9 +14,14 @@ Greenlight is a new Alby Hub backend. The Core Lightning node runs on Blockstrea
 | Self-hosted CLN | User machine | User machine |
 | Greenlight | Blockstream | User machine |
 
-The backend is opt-in. It is enabled with `GREENLIGHT_ENABLED=true` and is not active on an existing Hub unless the user selects it.
+The backend is opt-in and Linux-only. It is enabled with `GREENLIGHT_ENABLED=true` and is not active on an existing Hub unless the user selects it.
 
-The code is ready for review. The purpose of this document is to make the project understandable end to end, state what is actually implemented, separate platform limits from design choices, and list the decisions still needed from Alby and Blockstream.
+The code is ready for review. This document aims to:
+
+- Make the project understandable end to end.
+- State what is actually implemented.
+- Separate platform limits from design choices.
+- List the decisions still needed from Alby and Blockstream.
 
 ## 2. Architecture
 
@@ -38,30 +43,37 @@ Local VLS signer (glcli signer run)
 hsm_secret while the Hub is unlocked
 ```
 
+How to read the diagram:
+
+- **NWC** (Nostr Wallet Connect, defined in NIP-47) lets apps control the Hub wallet.
+- The Hub talks to the hosted node over **gRPC**, a way for one program to call functions on another program over the network. The connection uses **mTLS** (mutual TLS), where both sides present certificates.
+- `glcli` is Greenlight's command-line tool. The Hub runs it as `glcli signer run` to run the local signer.
+- `hsm_secret` is the seed file that the signer reads.
+
 The hosted node owns the network graph, channels, chain following, fee estimation, and the node identity. The local signer owns the spending authority. A hosted node cannot spend without the signer.
 
 Setup supports two paths:
 
-1. A user enters a mnemonic in the Hub wizard. The Hub derives the seed, registers the node, extracts device credentials, and starts the supervised signer.
+1. The Hub wizard generates a mnemonic, or the user imports one. The Hub derives the seed, registers the node, extracts device credentials, and starts the supervised signer.
 2. The Hub is pointed at existing Greenlight credentials and a node URI. `GREENLIGHT_CONNECT_ONLY=true` selects this path explicitly.
 
 ## 3. What was built
 
 | Area | Delivered |
 |---|---|
-| Backend | 22 Go implementation files in `lnclient/greenlight`, about 7,774 lines |
+| Backend | 22 Go implementation files in `lnclient/greenlight`, 7,774 lines |
 | Contract | All 36 `LNClient` methods compile |
-| Setup and recovery | Mnemonic registration, certificate upload, credential extraction, recovery, preconfigured mode |
-| Signer | Supervised `glcli signer run`, health checks, 15-second respawn, SIGTERM to SIGKILL, orphan reaping, seed shredding on stop |
-| Payments | BOLT11 pay, keysend, pending-payment tracking and reconciliation, verified preimages |
-| Invoices | BOLT11 invoices, LNURL hash invoices, private-channel route hints, LSPS2 JIT receive |
+| Setup and recovery | Mnemonic registration, operator-supplied developer certificate, credential extraction, recovery, preconfigured mode |
+| Signer | Supervised `glcli signer run`, health checks, 15-second respawn, SIGTERM to SIGKILL, orphan reaping, seed shredding on stop in mnemonic setup |
+| Payments | BOLT11 pay (BOLT11 is the standard Lightning invoice), keysend (a payment sent without an invoice), pending-payment tracking and reconciliation, verified preimages |
+| Invoices | BOLT11 invoices, LNURL hash invoices, private-channel route hints, LSPS2 JIT receive (just-in-time: a channel is opened on the fly to receive a payment) |
 | Channels | List, open, close, update, peers, lock-in monitoring, reconnect of private-channel peers |
 | On-chain | Address generation, balance, transactions, withdraw, redemption |
 | Health | Node watchdog, signer status, degraded boot, health events |
-| Backup and exit | Hub `.bkp` integration, `backup.json`, SCB migration path |
-| BOLT12 | Offer creation, receive flow, and a testing-only `pay_bolt12_offer` command |
-| Tests | 43 test files, about 7,440 lines |
-| Frontend | Greenlight setup card, certificate form, settings, health and node/JIT integration |
+| Backup and exit | Hub `.bkp` integration, `backup.json`, SCB (static channel backup) migration path |
+| BOLT12 | Offer creation (a BOLT12 offer is a reusable Lightning payment request), receive flow, and a testing-only `pay_bolt12_offer` command |
+| Tests | 43 test files, 7,440 lines |
+| Frontend | Greenlight setup card and setup form, Node settings with JIT controls, node/JIT info, Sign Message hidden |
 
 The backend implements the same 36-method contract; the status summary below is the user-facing view.
 
@@ -97,20 +109,25 @@ Native Greenlight/CLN does support BOLT12 offer creation and payment through `of
 
 ## 5. Safety, hardening, and operational behavior
 
-- Every invoice is validated in Go before it reaches the node or signer.
-- Every gRPC call has a deadline. BOLT12 `fetchinvoice` has a 45-second bound.
-- A payment with an unknown outcome stays pending instead of being marked failed. The reconciler polls the node and publishes the final result.
-- A payment is only reported successful when `SHA-256(preimage) == payment_hash`.
+- Every BOLT11 invoice is validated in Go before it reaches the node. This matters because the VLS signer rejects some malformed invoices, and a rejected signing request has been observed to freeze the hosted node. For the BOLT12 testing command, the offer is checked in Go, and the fetched invoice is checked with the node's decode call before payment.
+- Every unary gRPC call (a single request with a single response) has a deadline. This matters because a remote node can wedge, and a call without a deadline would hang the calling part of the Hub forever. BOLT12 `fetchinvoice` has a 45-second bound.
+- A payment with an unknown outcome stays pending instead of being marked failed. This matters because the node may still be retrying, and releasing the budget could let the payment succeed after the Hub marked it failed, which can mean a double payment or a budget overspend. The reconciler polls the node and publishes the final result.
+- A payment is only reported successful when `SHA-256(preimage) == payment_hash`. The preimage is the proof of payment, so a reported success without a valid proof is not marked settled.
 - Keysends record the preimage and payment hash returned by CLN, because CLN derives its own keysend preimage.
 - JIT invoices credit what the node actually received and report the LSP skim as the fee.
-- The mnemonic is encrypted in the Hub config database. The working `hsm_secret` exists only while the Hub is unlocked and is shredded on lock or stop.
-- The signer data directory is forced to `0700` and its files to `0600`.
-- A dead signer is restarted. A frozen hosted node produces a degraded Hub state instead of refusing to start.
+- The mnemonic is encrypted in the Hub config database. In mnemonic setup, `hsm_secret` is written at unlock and shredded on lock or clean stop; a leftover from a crash is shredded on the next start.
+- The signer data directory is forced to `0700` and its files to `0600`, so only the owner can read them. This matters because `glcli` writes `credentials.gfs` world-readable, and that file holds the device key.
+- A dead signer is restarted. A frozen hosted node produces a degraded Hub state instead of refusing to start, so a frozen node does not lock the user out of their own Hub.
 - The signer log is the only node-side log visible to the Hub. The hosted lightningd log stays with Blockstream.
-- The `glcli` binary is pinned by SHA-256, and the hash is checked before any provisioning command runs.
+- In mnemonic setup, `GREENLIGHT_GLCLI_SHA256` is required, and the `glcli` hash is checked before any provisioning command runs and before the signer starts. This matters because `glcli` reads the plaintext `hsm_secret`, so a replaced binary must be refused.
 - Scheduler registration, recovery, and wake commands use contexts. A hung `glcli` cannot block startup, stop, or setup forever.
 - A failed backend launch or failed Nostr start stops the signer and cleans up signer state.
-- The NWC runtime gate rejects unsupported methods with `ERROR_NOT_IMPLEMENTED` before they reach a backend stub.
+- NWC does not advertise `sign_message` or the hold-invoice methods for Greenlight. If an app calls one of them anyway:
+  - The Hub checks the app's permissions first.
+  - Without that permission, the call is rejected with `RESTRICTED`.
+  - With that permission, `sign_message` and `make_hold_invoice` reach the backend stub, which returns a clear "not supported" error.
+  - `settle_hold_invoice` and `cancel_hold_invoice` first look up an accepted hold invoice and return `NOT_FOUND` when there is none, which is the normal case because Greenlight cannot create hold invoices.
+- Unknown NWC method names are rejected with `ERROR_NOT_IMPLEMENTED`.
 
 ## 6. Verification
 
@@ -131,7 +148,7 @@ The current frontend source builds with `tsc` and Vite. The BOLT12 command is ba
 
 ### Previous mainnet evidence
 
-An earlier build, `v1.24.8+gl-ef7cd8f2`, was exercised on mainnet with real funds. That evidence includes:
+An earlier build, from commit `ef7cd8f2`, was exercised on mainnet with real funds. That evidence includes:
 
 - Node registration, signer startup, and graceful stop/start
 - On-chain funding and channel opening through an LSP
@@ -147,15 +164,15 @@ This evidence is historical. It has not been fully re-run on the current head. T
 
 ## 7. Open questions and decisions
 
-These are the items that are truly open. Known limitations that are deliberate design choices are in section 8.
+These are the items that are truly open. Section 8 lists the known limitations, including deliberate design choices, and one behavior that is supported.
 
 ### Blockstream
 
 1. **Hold invoices:** Can hosted nodes expose a hold hook through `cln-grpc` or the gl-plugin, specifically `HtlcAccepted` or `SubscribeHtlcEvents`, with the hold plugin enabled? This is the main parity gap with LDK and self-hosted CLN.
 2. **Partner certificates and onboarding:** What controlled path should replace developer certificates and manual `glcli` installation? A reusable developer certificate must not be embedded in official builds or CI artifacts because it can be extracted and abused. Can Blockstream issue partner-managed certificates, or provide a controlled registration service with an auditable issuance and rotation process?
-3. **`glcli` distribution:** Is there a supported way to ship or install the signer, with an official binary distribution channel and reproducible SHA-256 hashes? The Hub pins the hash.
+3. **`glcli` distribution:** Is there a supported way to ship or install the signer, with an official binary distribution channel and reproducible SHA-256 hashes? In mnemonic setup, the Hub requires the hash.
 4. **Maintenance and SLA:** Who maintains the backend long term, and what response applies to a frozen node, certificate rotation, and provider incidents?
-5. **Scheduler export:** Can `glcli scheduler export` be tested and documented for a one-step, no-force-close move to self-hosted CLN? The current SCB/`migrate-out.sh` path is a force-close recovery path, not a live-channel export.
+5. **Scheduler export:** Can `glcli scheduler export` be tested and documented for a one-step, no-force-close move to self-hosted CLN? The current SCB path (convert `backup.json` to an SCB, then recover) is a force-close recovery path, not a live-channel export.
 6. **JIT final CLTV:** Confirm that `min_final_cltv` 34 for Hub-built LSPS2 invoices is the intended Greenlight value and not an accidental deviation from the node's own invoice policy.
 
 ### Alby
@@ -172,7 +189,7 @@ These are the items that are truly open. Known limitations that are deliberate d
 3. Full-node export with channels open, if `scheduler export` is supported.
 4. Any follow-up needed after the JIT CLTV confirmation.
 
-## 8. Known limitations and non-goals
+## 8. Known limitations, non-goals, and supported behavior
 
 | Item | Classification | Reason |
 |---|---|---|
@@ -182,7 +199,7 @@ These are the items that are truly open. Known limitations that are deliberate d
 | VSS | Design choice | LDK-specific backup service; Greenlight uses SCB and `backup.json` |
 | Hosted signet | Not a gap | Request is for provider support, not a code defect |
 | Node alias | Platform limitation | Hosted alias is generated at startup |
-| Channel ready/closed notifications | Platform limitation | Hosted `Subscribe*` streams are not used |
+| Channel ready/closed notifications | Supported by polling | Hosted `Subscribe*` streams are not used. The hub polls channel state and publishes `nwc_channel_ready` and `nwc_channel_closed` |
 | Full-node export | Look-ahead | `scheduler export` is not tested here |
 
 ## 9. Path to official integration

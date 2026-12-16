@@ -26,7 +26,7 @@ LDK is the official, embedded-node backend and implements the full 36-method `LN
 | Node location | Embedded in the Hub process. | Hosted Core Lightning node on Blockstream infrastructure. |
 | Key location | Embedded in the Hub process. | Local VLS signer and mnemonic in the Hub. The hosted node cannot sign without the local signer. |
 | Chain data | Configured in the Hub. | Hosted node owns chain data and the network graph. |
-| Build snapshot | Upstream master at `e3c431f6` in this repo. | Branch `21e6461c` (docs) with live code built from `41dd5a09`; live label `v1.24.8-greenlight.rc4`. |
+| Build snapshot | Upstream master at `e3c431f6` in this repo. | Branch `clean/greenlight` at `6fd7692d`; implementation head `6b2dbfe0`, which adds the `pay_bolt12_offer` testing command; live label `v1.24.8-greenlight.rc4`. |
 | Support expectation | Official upstream support. | Our code, pending Alby review. Treat it as experimental until merged. |
 
 ## 2. The shared contract
@@ -64,9 +64,9 @@ The backend implementations differ in how they satisfy the contract, not in the 
 | Node logs | Hub application logs | Local signer log tail | The hosted lightningd log stays on Blockstream infrastructure. |
 | Sign arbitrary message | Yes | No | The Greenlight signer intentionally blocks it. |
 | Payment notifications | Yes | Yes | Both expose `payment_received` and `payment_sent`. |
-| Channel ready/closed notifications | Yes | No | Greenlight's hosted node stream RPCs are not used. |
-| Backup and restore | Seed plus VSS/SCB | Mnemonic, `backup.json`, authenticated `.bkp` | Greenlight's `.bkp` includes signer data when present. |
-| Full-node export | Not applicable | Look-ahead item | Upstream `scheduler export` is untested here; `migrate-out.sh` covers the SCB/force-close path. |
+| Channel ready/closed notifications | Yes | Yes, by polling | Hosted `Subscribe*` streams are not used. The hub polls channel state and publishes `nwc_channel_ready` and `nwc_channel_closed`. |
+| Backup and restore | Seed plus VSS/SCB | Mnemonic, `backup.json`, encrypted `.bkp` | Greenlight's `.bkp` includes signer data when present. |
+| Full-node export | Not applicable | Look-ahead item | Upstream `scheduler export` is untested here; the SCB/force-close recovery path is described in the [README](../../lnclient/greenlight/README.md). |
 | Health monitoring | Local node status and events | Watchdog plus signer health | Greenlight serves a cached status so a frozen hosted node does not hang the API. |
 | Alias and chain-source settings | Yes | Alias no; chain source is hosted | JIT/node settings are exposed; alias is not. |
 | Node availability | Local process | Blockstream infrastructure | A frozen hosted node needs Blockstream to restart it. |
@@ -199,13 +199,13 @@ The current Greenlight backend therefore has a Hub integration gap for normal pa
 | Node alias | Settable | Not settable; hosted alias is generated at startup |
 | Chain source | Hub-configured | Hosted node owns chain data |
 | JIT/LSPS2 | Hub settings | Hub settings; hosted LSPS2 peer is surfaced |
-| Hold invoices | Supported | Unsupported by design |
+| Hold invoices | Supported | Unsupported (platform gap: no hold hook on hosted nodes) |
 | Sign message | Supported | Blocked by the Greenlight signer |
 | Node logs | Application logs | Local signer log only |
-| Channel events | Native LDK events | Not emitted; incoming invoice pump covers receive |
+| Channel events | Native LDK events | Published by polling channel state; incoming invoice pump covers receive |
 | Health model | Node status and LDK events | Watchdog plus signer supervision; cached status |
-| Backup | Seed and SCB/VSS | Mnemonic, `backup.json`, authenticated `.bkp` |
-| Exit path | Seed and standard LDK recovery | `.bkp` plus `migrate-out.sh` / SCB recovery; full export is a look-ahead |
+| Backup | Seed and SCB/VSS | Mnemonic, `backup.json`, encrypted `.bkp` |
+| Exit path | Seed and standard LDK recovery | `.bkp` plus SCB force-close recovery; full export is a look-ahead |
 | Availability | Local process | Depends on Blockstream infrastructure |
 | External dependency | `ldk-node` | `glcli` 0.1.3 or newer, plus Greenlight credentials |
 | Support status | Official | Our build, opt-in, pending review |
@@ -218,8 +218,8 @@ These are direct line counts from the repository, not a proxy for quality or cov
 |---|---:|---:|
 | LDK implementation | 3 Go files (`ldk.go`, `ldk_event_broadcaster.go`, `ldk_logger.go`) | 3,209 |
 | LDK tests | 2 Go test files | 512 |
-| Greenlight implementation | 21 Go files | 7,587 |
-| Greenlight tests | 42 Go test files | 7,224 |
+| Greenlight implementation | 22 Go files | 7,774 |
+| Greenlight tests | 43 Go test files | 7,440 |
 | Shared `LNClient` contract | 1 interface | 36 methods |
 
 Key Greenlight source files:
@@ -230,6 +230,7 @@ Key Greenlight source files:
 - `waitanyinvoice.go`, `streamincoming.go`: incoming invoice pump and keysend stream.
 - `health.go`, `lifecycle.go`, `channelmonitor.go`: health, background lifecycle, channel monitoring and lock-in reconnect.
 - `provision.go`, `creds.go`, `signer_linux.go`: mnemonic provisioning, credential extraction, signer supervision.
+- `bolt12.go`: testing-only BOLT12 offer payment (`PayOfferSync`).
 - `onchain_state.go`, `routehints.go`, `sanitize.go`, `about_info.go`, `launch.go`, `preimage.go`: supporting state and safety code.
 
 LDK source files:
@@ -262,7 +263,7 @@ LDK source files:
 | Sign message | Available | Unavailable |
 | BOLT12 offer pay | Testing command | Testing command; normal Hub path absent |
 | Node logs | Application logs | Signer log only |
-| Channel notifications | Available | Not emitted by the Hub integration |
+| Channel notifications | Available | Published by polling channel state |
 | Node availability | Local | Provider-dependent |
 | Alias | Configurable | Not configurable |
 | Backup model | Seed plus SCB/VSS | Mnemonic plus `backup.json` and `.bkp` |
@@ -321,7 +322,7 @@ These are the exact implementation entry points at the snapshot. Line numbers ca
 | `GetSupportedNIP47Methods` | [`ldk.go:2218`](../../lnclient/ldk/ldk.go#L2218) | [`greenlight.go:1830`](../../lnclient/greenlight/greenlight.go#L1830) |
 | `GetSupportedNIP47NotificationTypes` | [`ldk.go:2237`](../../lnclient/ldk/ldk.go#L2237) | [`greenlight.go:1854`](../../lnclient/greenlight/greenlight.go#L1854) |
 | `GetCustomNodeCommandDefinitions` | [`ldk.go:2425`](../../lnclient/ldk/ldk.go#L2425) | [`greenlight.go:1863`](../../lnclient/greenlight/greenlight.go#L1863) |
-| `ExecuteCustomNodeCommand` | [`ldk.go:2458`](../../lnclient/ldk/ldk.go#L2458) | [`greenlight.go:1873`](../../lnclient/greenlight/greenlight.go#L1873) |
+| `ExecuteCustomNodeCommand` | [`ldk.go:2458`](../../lnclient/ldk/ldk.go#L2458) | [`greenlight.go:1884`](../../lnclient/greenlight/greenlight.go#L1884) |
 
 ## Appendix A: exact `LNClient` signatures
 

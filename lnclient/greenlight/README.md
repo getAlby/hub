@@ -1,7 +1,8 @@
 # Greenlight backend for Alby Hub
 
-A Core Lightning node on Blockstream's infrastructure. A VLS signer on your
-Alby Hub. The two communicate over mTLS — Blockstream runs the node, your hub
+A Core Lightning node on Blockstream's infrastructure. A VLS signer (the signer that holds the keys) on your
+Alby Hub. The two communicate over mTLS (an encrypted connection where both
+sides prove their identity with certificates) — Blockstream runs the node, your hub
 holds the keys.
 
 ## Why Greenlight for Alby Hub?
@@ -17,9 +18,13 @@ stay local. Every other backend bundles both together:
 | Bark | Cloud | Cloud (custodial) |
 | **Greenlight** | **Cloud** | **Local** |
 
-You get CLN's core features (BOLT12 receive, keysend, plugins) without disk
-management, uptime worry, or channel operations. Channels are provisioned
-automatically by Blockstream's LSP. If the platform disappears tomorrow, the
+You get CLN core features such as BOLT12 receive and keysend, without managing
+disk or node uptime yourself. BOLT12 is the Lightning standard for payment
+offers, and keysend is a payment sent without an invoice. If you lack inbound
+liquidity, meaning the capacity to receive payments, Blockstream's Lightning
+Service Provider (LSP) can open a channel just in time, when a payment
+arrives. This uses the LSPS2 protocol and is called JIT/LSPS2. Channels can
+also be opened or closed manually. If the platform disappears tomorrow, the
 same 32-byte seed that runs your signer boots a standalone CLN node — no
 vendor lock-in.
 
@@ -41,7 +46,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 
 ## Requirements
 
-- `glcli` **>= 0.1.3** built from https://github.com/Blockstream/greenlight
+- `glcli` (Greenlight's command-line tool) **>= 0.1.3** built from https://github.com/Blockstream/greenlight
   (`cargo install --git https://github.com/Blockstream/greenlight gl-cli --locked`).
   The hub checks for `signer run --backup-path` at signer start and refuses
   an older glcli with a clear error. crates.io `gl-cli 0.1.1` is too old.
@@ -49,15 +54,16 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 
 ## Fund-safety behaviour
 
-- Every invoice is validated in Go before it reaches the node/signer
+- Every BOLT11 invoice is validated in Go before it reaches the node/signer
   (network, signature, payment secret, var_onion, unknown required feature
   bits, expiry, amount). A malformed invoice once froze a live testnet node
   when the VLS signer rejected it, so such invoices are never forwarded.
-- Every gRPC call has a deadline (30 s default, 3 min for pay/keysend).
+- Every unary gRPC call (a single request with a single response) has a deadline (30 s default, 3 min for pay/keysend), so a call cannot hang forever.
 - Pay/keysend errors are classified: only a node-side failure with no
   pending/complete attempt marks a payment failed. Transport errors,
   timeouts and anything else return `lnclient.ErrPaymentPending`. The hub
-  keeps the payment pending (budget stays reserved) and the reconciler
+  keeps the payment pending (budget stays reserved), rather than marking it
+  failed while it might still succeed, and the reconciler
   (`payments.go`) polls `ListPays` until it is final, then emits
   `nwc_lnclient_payment_sent` / `_failed`. On startup the last 7 days of node
   payments are replayed (this is idempotent in the hub).
@@ -71,9 +77,9 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
   the LSP refuses (for example below its minimum) fail with a clear error
   instead of producing an unpayable invoice.
 - Secrets: the mnemonic is stored encrypted in the hub config DB (same as
-  LDK). `hsm_secret` is written only while the hub is unlocked and is
-  shredded on lock or stop. All glcli output is sanitized. The data dir is
-  forced to 0700 and its files to 0600.
+  LDK). In mnemonic setup, `hsm_secret` (the seed file the signer reads) is written at unlock and
+  shredded on lock or clean stop, so the unencrypted seed does not stay on disk; a leftover from a crash is shredded on the next start. All glcli output is sanitized. The data dir is
+  forced to 0700 and its files to 0600, so only the owner can read them.
 
 ## Parity with LDK and inherent gaps
 
@@ -85,11 +91,11 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |
-| Channel ready/closed notifications | yes | **no**: GL leaves Subscribe* unimplemented |
+| Channel ready/closed notifications | yes | **yes**, by polling: GL leaves Subscribe* unimplemented, so the hub polls channel state |
 | Open channel manually | yes | yes (`FundChannel`/`Close`; peer must be reachable from Blockstream infra) |
 | ResetRouter | yes | not applicable (the node owns the graph) |
 | Node availability | local | depends on Blockstream; a frozen node needs their restart |
-| Backup | seed + VSS | mnemonic in encrypted DB; `backup.json` SCB once channels exist; `.bkp` authenticated (AES-GCM) |
+| Backup | seed + VSS | mnemonic in encrypted DB; `backup.json` SCB once channels exist; `.bkp` encrypted by the Hub |
 | Closed channels in list | dropped | hidden once all on-chain outputs are resolved; own force-close funds shown as pending |
 | Custom node commands | some | `resolve-payment`, `pay_bolt12_offer` |
 
@@ -110,11 +116,14 @@ pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
 ## Backups and exit strategy
 
 The signer writes `backup.json` when channels exist. The hub `.bkp` includes
-it. If Blockstream's cloud goes away: `hsm_secret` → CLN node identity,
-`backup.json` → `glcli signer convert-backup --format cln` → SCB →
-`lightning-cli recoverchannel`, automated end to end by
-`scripts/greenlight/migrate-out.sh` (regtest verified: same node id; funds
-recovered once the peer force-closes, which it does not do on its own). Greenlight's own `glcli scheduler export`
+it. If Blockstream's cloud goes away, you can move to a standalone CLN node.
+`hsm_secret` gives that node the same identity. `backup.json` is converted with
+`glcli signer convert-backup --format cln` into an SCB (static channel
+backup), a record of the channels that CLN can recover from. The SCB is then
+recovered with `lightning-cli recoverchannel`. This is regtest verified: the
+node id stays the same, and funds are recovered once the peer force-closes,
+which it does not do on its own. A migrate-out script automates this end to
+end, but it is not included in this branch. Greenlight's own `glcli scheduler export`
 (channels stay open) is documented upstream but untested: the regtest
 testserver does not implement it.
 

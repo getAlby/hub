@@ -30,7 +30,7 @@ Scheduler::recover                     glcli scheduler recover
 Scheduler::schedule (wake)             glcli scheduler schedule
       │                                       │
       ▼                                       ▼
-Device::from_bytes(creds)      ───►    extract_creds.py (Go-embedded)
+Device::from_bytes(creds)      ───►    creds.go (Go port of extract_creds.py)
       │                                       │
       ▼                                       ▼
   ca.pem + client.pem                   Config.CredsPath
@@ -46,7 +46,7 @@ Signer::new(seed, net, creds)  ───►    GreenlightSignerService
       ▼
   [writes backup.json on first
    recoverable channel — absent
-   on a fresh node until B1;
+   on a fresh node until a channel exists;
    the .bkp includes it when
    it exists]
       │
@@ -65,10 +65,10 @@ them because a library can't self-monitor the way a process supervisor can.
 
 | Addition | Why it exists |
 |---|---|
-| **Watchdog** (health.go) | Periodic Getinfo + pump-stall detection. A dead or wedged signer leaves the node unresponsive; the SDK's signer would just block. The watchdog detects the wedge, publishes events, and serves a cached verdict (21ms) so the API never hangs. |
+| **Watchdog** (health.go) | Periodic Getinfo + pump-stall detection. A dead or wedged signer leaves the node unresponsive; the SDK's signer would just block. The watchdog detects the wedge, publishes events, and serves a cached verdict so the API never hangs. |
 | **Degraded boot** | If the node is unreachable at hub startup, the GL backend still initialises — the hub answers `isReady:false` instead of refusing to start. Without this, a frozen node locks the user out of their own hub. |
 | **Health events** | `nwc_gl_node_health` + `nwc_gl_signer_health` structured events for an operations pipeline. The SDK emits logs; we emit events the hub's event bus can route to alerting. |
-| **Signer supervision** | Respawn on crash, seed rewritten from the mnemonic on every start (a leftover file is shredded), process-tracked liveness, SIGTERM→KILL escalation. The SDK runs the signer in-process (a thread); we supervise the CLI process (a separate process — the VLS ideal of process separation). |
+| **Signer supervision** | Respawn on crash, in mnemonic setup, seed rewritten from the mnemonic on every start (a leftover file is shredded), process-tracked liveness, SIGTERM→KILL escalation. The SDK runs the signer in-process (a thread); we supervise the CLI process (a separate process — the VLS ideal of process separation). |
 | **Status surfacing** | Signer health merged into `GetNodeStatus.InternalNodeStatus` (so a dead signer isn't reported as a node outage). The SDK has no equivalent API. |
 
 ## Integration surface (LNClient compliance)
@@ -88,16 +88,16 @@ them because a library can't self-monitor the way a process supervisor can.
 | ListChannels | ✅ | `cln.ListPeerChannels`; closed channels with all outputs resolved are hidden (LDK parity) |
 | ListPeers | ✅ | `cln.ListPeers` |
 | GetNodeStatus | ✅ | Watchdog cached verdict + signer status |
-| Backup / Restore | ✅ | .bkp (AES-GCM authenticated, legacy OFB import) includes SignerDataDir (creds + backup.json) |
-| ResetRouter | ❌ N/A | Hosted node owns the graph; returns a clear error |
-| Custom node commands | ✅ | `resolve-payment` (manual reconcile of one pending payment) |
-| HoldInvoice / SettleHoldInvoice | ❌ Blocked | Needs `cln.HtlcAccepted` hook — no equivalent in `cln-grpc` or gl-client. Documented in KNOWN-ISSUES.md |
+| Backup / Restore | ✅ | Hub .bkp (AES-encrypted) includes the signer data dir (creds + backup.json) |
+| ResetRouter | ➖ No-op | Hosted node owns the graph; logs and returns nil (like the CLN backend) |
+| Custom node commands | ✅ | `resolve-payment` (manual reconcile of one pending payment); `pay_bolt12_offer` (testing only, pays a BOLT12 offer, not recorded in Hub history) |
+| HoldInvoice / SettleHoldInvoice | ❌ Blocked | Needs `cln.HtlcAccepted` hook — no equivalent in `cln-grpc` or gl-client. See "Known issues" below |
 | Subscribe events | ⚠️ Partial | `Subscribe*` streams panic the gl-plugin (CLN restricts them); incoming payments use `streamIncoming` instead |
 
 ## Credential lifecycle
 
 ```
-Setup wizard (user enters 12-word mnemonic)
+Setup wizard (generates a 12-word mnemonic, or the user imports one)
   │
   ▼
 EnsureProvisioned (provision.go)
@@ -106,7 +106,7 @@ EnsureProvisioned (provision.go)
   ├── glcli scheduler register (Nobody certs → credentials.gfs)
   │     └── fallback: glcli scheduler recover (if node was previously registered)
   ├── glcli scheduler schedule (wake)
-  └── extract_creds.py: credentials.gfs → {ca.pem, client.pem, client-key.pem, rune}
+  └── creds.go: credentials.gfs → {ca.pem, client.pem, client-key.pem, rune}
         │
         ▼
   Config.CredsPath = device-creds dir
@@ -122,7 +122,7 @@ GreenlightService (gRPC → node + watchdog + pump + streamIncoming)
 
 ## Failure-mode hierarchy
 
-See RUNBOOK.md for the actionable procedures. The architecture enforces three
+The architecture enforces three
 layers of detection:
 
 1. **Signer** (local, supervised, 15s respawn) — publishes `nwc_gl_signer_health`
@@ -150,16 +150,15 @@ an older plugin may wedge, so the hub never forwards it.
 
 - Mitigation: the backend stubs `SignMessage` (returns a clear error,
   never forwards). The health watchdog (health.go) detects a freeze and the
-  hub boots degraded instead of locking the user out. RUNBOOK.md has the
-  recovery path.
-- Unblocks when: Blockstream fixes the signer (or the issue is formally
-  acknowledged + a workaround documented).
+  hub boots degraded instead of locking the user out.
+- Status: closed by design upstream; the stub stays so an older plugin can
+  never be reached.
 
 ## 2. Hold invoices — BLOCKED (stack-level)
 
 Greenlight hosted nodes run no plugins and gl-client exposes no hold hooks
 (verified by grep, 2026-08-08). `MakeHoldInvoice`/`Settle`/`Cancel` return a
-clear error. Only feature gap vs LDK/CLN/LND. Do not ship a fake hold path.
+clear error. Do not ship a fake hold path.
 
 ## 3. Incoming keysend TLV records — FIXED (correction)
 
@@ -179,31 +178,31 @@ actually settled (verified live on CLN + GL, 2026-08-08; upstream PR #2521).
 ## 5. ResetRouter — MITIGATED
 
 The hosted node owns the network graph; there is no reset RPC. The stub
-returns a clear error; the backup path tolerates it (warns + continues,
-api/backup.go:63). Only the explicit reset-router API endpoint surfaces it.
+now logs and returns nil, like the CLN backend. An error return made the
+Hub backup fail, because `api/backup.go` aborts the backup when `ResetRouter`
+returns an error.
 
 ## 6. Node hosted elsewhere — INHERENT (design)
 
 The node's availability depends on Blockstream infrastructure (the flip
-side of the custody split). The watchdog + runbook cover detection and
-recovery; a frozen node cannot be restarted by the user.
+side of the custody split). The watchdog covers detection; a frozen node cannot be restarted by the user.
 
 ## 7. channel-state notifications — MITIGATED
 
 The GL node server leaves all six `cln.Node Subscribe*` stream RPCs
 unimplemented (they panic the gl-plugin process). `nwc_channel_ready/closed`
-notifications are not emitted; incoming payments are covered by the
-restart-safe pump instead.
+are published by polling channel state instead (`channelmonitor.go`).
+Incoming payments are covered by the restart-safe pump.
 
 ## 8. Signer seed at rest — MITIGATED
 
-The mnemonic is stored encrypted in the hub DB (same as LDK). The signer's
-working `hsm_secret` exists only while the hub is unlocked and is deleted on
-stop (re-verified 2026-10-11). Data dir 0700; hsm_secret, credentials.gfs,
-device PEMs, signer.log/pid 0600; workdir, log dir 0700 and nwc.db 0600
-(patch/workdir-perms). No mnemonic, seed, password or key material found in
+The mnemonic is stored encrypted in the hub DB (same as LDK).
+In mnemonic setup, the working `hsm_secret` is written at unlock and shredded on
+lock or clean stop. A leftover from a crash is shredded on the next start. Data dir 0700; hsm_secret, credentials.gfs,
+device PEMs, signer.log/pid 0600; workdir, log dir 0700 and nwc.db 0600.
+No mnemonic, seed, password or key material found in
 logs on the reverification bench.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the
-full design rationale (why we integrate through `glcli`, how GL primitives
-map to the Go layer, and what operational additions we provide).
+See [README.md](README.md) for setup, fund-safety behaviour and the LDK
+comparison, and [GREENLIGHT_PROJECT.md](../../docs/greenlight/GREENLIGHT_PROJECT.md)
+for the project, verification and open questions.
