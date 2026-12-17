@@ -1,17 +1,14 @@
 import React from "react";
 import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
-import { ArrowLeftIcon, CheckCircle2Icon, CopyIcon, ReceiptTextIcon } from "lucide-react";
+import { ReceiptTextIcon } from "lucide-react";
+import type { Invoice } from "@getalby/lightning-tools/bolt11";
 import AppHeader from "src/components/AppHeader";
-import { FormattedBitcoinAmount } from "src/components/FormattedBitcoinAmount";
 import { CurrencyInputField } from "src/components/CurrencyInputField";
 import Loading from "src/components/Loading";
-import { Button } from "src/components/ui/button";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "src/components/ui/card";
 import { LinkButton } from "src/components/ui/custom/link-button";
 import { LoadingButton } from "src/components/ui/custom/loading-button";
 import { useBalances } from "src/hooks/useBalances";
-import { copyToClipboard } from "src/lib/clipboard";
 import { PayInvoiceRequest, PayInvoiceResponse } from "src/types";
 import { request } from "src/utils/request";
 
@@ -24,7 +21,6 @@ export default function PayOffer() {
   const [amountSat, setAmountSat] = React.useState("");
   const [isLoading, setLoading] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState("");
-  const [result, setResult] = React.useState<PayInvoiceResponse | null>(null);
 
   React.useEffect(() => {
     if (!offer) {
@@ -57,7 +53,20 @@ export default function PayOffer() {
       if (!response?.preimage) {
         throw new Error("No preimage in response");
       }
-      setResult(response);
+      const paidAmountSat = Math.max(
+        1,
+        Math.round((response.amountMsat || Number(amountSat || 0) * 1000) / 1000)
+      );
+      navigate("/wallet/send/success", {
+        state: {
+          preimage: response.preimage,
+          pageTitle: "Pay BOLT-12 Offer",
+          to: "BOLT-12 Offer",
+          invoice: { satoshi: paidAmountSat } as Invoice,
+          amountSat: paidAmountSat,
+        },
+        replace: true,
+      });
       toast("Successfully paid BOLT-12 offer");
     } catch (error) {
       setErrorMessage("" + error);
@@ -71,54 +80,6 @@ export default function PayOffer() {
 
   if (!offer || !balances) {
     return <Loading />;
-  }
-
-  if (result) {
-    const amountMsat = result.amountMsat || Number(amountSat || 0) * 1000;
-    return (
-      <div className="grid gap-4">
-        <AppHeader pageTitle="Pay BOLT-12 Offer" title="Pay BOLT-12 Offer" />
-        <div className="w-full md:max-w-lg">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center justify-center gap-2 text-center">
-                <CheckCircle2Icon className="size-5 text-green-500" />
-                Payment Successful
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-col items-center gap-4">
-              <p className="text-2xl font-medium slashed-zero">
-                <FormattedBitcoinAmount amountMsat={amountMsat} />
-              </p>
-              {result.feesPaidMsat > 0 && (
-                <p className="text-sm text-muted-foreground text-center">
-                  Fee paid: <FormattedBitcoinAmount amountMsat={result.feesPaidMsat} />
-                </p>
-              )}
-              <p className="text-xs text-muted-foreground text-center">
-                This payment is recorded in your transaction history.
-              </p>
-            </CardContent>
-            <CardFooter className="flex flex-col gap-3">
-              {result.preimage && (
-                <Button
-                  className="w-full"
-                  variant="outline"
-                  onClick={() => copyToClipboard(result.preimage as string)}
-                >
-                  <CopyIcon className="size-4" />
-                  Copy Preimage
-                </Button>
-              )}
-              <LinkButton to="/wallet/send" variant="outline" className="w-full">
-                <ArrowLeftIcon className="size-4" />
-                Back to Send
-              </LinkButton>
-            </CardFooter>
-          </Card>
-        </div>
-      </div>
-    );
   }
 
   return (
