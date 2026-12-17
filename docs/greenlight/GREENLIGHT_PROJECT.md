@@ -2,7 +2,7 @@
 
 **Status:** project document for the Greenlight backend. It is the single project reference for PR #2788 and replaces the previous `OPEN-QUESTIONS.md`.
 
-**Code:** PR [getAlby/hub#2788](https://github.com/getAlby/hub/pull/2788), branch `clean/greenlight`, implementation head `6b2dbfe0`.
+**Code:** PR [getAlby/hub#2788](https://github.com/getAlby/hub/pull/2788), branch `clean/greenlight`, implementation head `05b20c8a`.
 
 ## 1. What this is
 
@@ -67,13 +67,13 @@ Setup supports two paths:
 | Signer | Supervised `glcli signer run`, health checks, 15-second respawn, SIGTERM to SIGKILL, orphan reaping, seed shredding on stop in mnemonic setup |
 | Payments | BOLT11 pay (BOLT11 is the standard Lightning invoice), keysend (a payment sent without an invoice), pending-payment tracking and reconciliation, verified preimages |
 | Invoices | BOLT11 invoices, LNURL hash invoices, private-channel route hints, LSPS2 JIT receive (just-in-time: a channel is opened on the fly to receive a payment) |
+| BOLT12 | Offer creation, BOLT12 receive flow, and normal BOLT12 offer payment through the Send UI/API and transaction history (decode, `fetchinvoice`, `xpay`, preimage verification, pending hash persistence) |
 | Channels | List, open, close, update, peers, lock-in monitoring, reconnect of private-channel peers |
 | On-chain | Address generation, balance, transactions, withdraw, redemption |
 | Health | Node watchdog, signer status, degraded boot, health events |
 | Backup and exit | Hub `.bkp` integration, `backup.json`, SCB (static channel backup) migration path |
-| BOLT12 | Offer creation (a BOLT12 offer is a reusable Lightning payment request), receive flow, and a testing-only `pay_bolt12_offer` command |
-| Tests | 43 test files, 7,440 lines |
-| Frontend | Greenlight setup card and setup form, Node settings with JIT controls, node/JIT info, Sign Message hidden |
+| Tests | Greenlight BOLT12 unit tests, transaction-service offer payment tests, and existing backend/regression suites |
+| Frontend | Greenlight setup card and setup form, Node settings with JIT controls, node/JIT info, Sign Message hidden, BOLT12 send flow matching the BOLT11 confirm/success screens |
 
 The backend implements the same 36-method contract; the status summary below is the user-facing view.
 
@@ -93,8 +93,8 @@ The four stubs are not hidden failures. They return clear errors. `SignMessage` 
 |---|---|
 | BOLT11 pay and receive | Working |
 | Keysend | Working |
-| BOLT12 offer creation | Working |
-| BOLT12 offer payment | Testing-only `pay_bolt12_offer` command; no normal Send screen or NWC path |
+| BOLT12 offer creation and receive | Working; receive requires the issuer node to be reachable over onion messages |
+| BOLT12 offer payment | Working through the normal Send/API transaction path; recorded in transaction history. The `pay_bolt12_offer` testing command remains |
 | Raw BOLT12 invoice payment | Not exposed in the Hub |
 | Hold invoices | Not supported |
 | `sign_message` | Not supported by design |
@@ -105,12 +105,13 @@ The four stubs are not hidden failures. They return clear errors. `SignMessage` 
 | NIP-47 methods | 10, versus 14 on LDK |
 | NIP-47 notifications | 2, versus 3 on LDK |
 
-Native Greenlight/CLN does support BOLT12 offer creation and payment through `offer`, `fetchinvoice`, and `xpay`. The gap is the normal Alby Hub payment integration, not the hosted node. The testing command uses the native path, verifies the preimage, and does not write a Hub transaction. That limitation is deliberate and matches the LDK testing command.
+Native Greenlight/CLN supports BOLT12 through `offer`, `fetchinvoice`, and `xpay`. The Hub now wires that into the normal payment service: `SendPaymentSync` detects `lno1...`, `DecodeOffer` validates it, `PayOfferSync` fetches and pays the invoice, and the transaction service records pending/settled rows with the payment hash. Offer creation remains amountless; raw `lni1...` invoice payment and NWC BOLT12 methods are not exposed. The testing command remains available for diagnostics.
 
 ## 5. Safety, hardening, and operational behavior
 
-- Every BOLT11 invoice is validated in Go before it reaches the node. This matters because the VLS signer rejects some malformed invoices, and a rejected signing request has been observed to freeze the hosted node. For the BOLT12 testing command, the offer is checked in Go, and the fetched invoice is checked with the node's decode call before payment.
-- Every unary gRPC call (a single request with a single response) has a deadline. This matters because a remote node can wedge, and a call without a deadline would hang the calling part of the Hub forever. BOLT12 `fetchinvoice` has a 45-second bound.
+- Every BOLT11 invoice is validated in Go before it reaches the node. This matters because the VLS signer rejects some malformed invoices, and a rejected signing request has been observed to freeze the hosted node. For BOLT12, the offer is validated in Go, the fetched invoice is checked with the node's decode call before payment, and the amount must match the requested amount.
+- Every unary gRPC call (a single request with a single response) has a deadline. This matters because a remote node can wedge, and a call without a deadline would hang the calling part of the Hub forever. BOLT12 `fetchinvoice` has a 45-second bound; timeout and unreachable-issuer failures return without paying.
+- BOLT12 pending payments persist the payment hash learned from `fetchinvoice`, so the reconciler can match the final result instead of losing the payment. Ambiguous `xpay` outcomes remain pending and are not marked failed.
 - A payment with an unknown outcome stays pending instead of being marked failed. This matters because the node may still be retrying, and releasing the budget could let the payment succeed after the Hub marked it failed, which can mean a double payment or a budget overspend. The reconciler polls the node and publishes the final result.
 - A payment is only reported successful when `SHA-256(preimage) == payment_hash`. The preimage is the proof of payment, so a reported success without a valid proof is not marked settled.
 - Keysends record the preimage and payment hash returned by CLN, because CLN derives its own keysend preimage.
@@ -142,9 +143,9 @@ go test -race ./lnclient/greenlight \
 go build ./...                         pass
 ```
 
-The Greenlight package includes tests for the BOLT12 command, command validation, fetchinvoice failure without payment, amount caps, preimage verification, JIT, payment reconciliation, signer lifecycle, backups, and recent regression cases.
+The Greenlight package includes tests for BOLT12 offer decoding, payment, command validation, fetchinvoice failure without payment, amount matching, preimage verification, JIT, payment reconciliation, signer lifecycle, backups, and recent regression cases. The transaction service adds tests for BOLT12 settlement and pending-hash persistence.
 
-The current frontend source builds with `tsc` and Vite. The BOLT12 command is backend-only and does not change the frontend.
+The current frontend source builds with `tsc` and Vite. It includes the BOLT12 send screen and uses the standard BOLT11 confirm and success screens.
 
 ### Previous mainnet evidence
 
@@ -160,7 +161,7 @@ An earlier build, from commit `ef7cd8f2`, was exercised on mainnet with real fun
 - Signer kill replacement and Hub orphan reaping
 - Manual LSPS1 channel purchase and channel close
 
-This evidence is historical. It has not been fully re-run on the current head. The current head has passed the automated suite and build checks. A live BOLT12 command payment was not executed because it requires a reachable external offer and spending real funds. Users can run their own Hub to verify independently.
+This evidence is historical. It has not been fully re-run on the current head. The current head has passed the automated suite and build checks. On 2026-12-17 the running `alby2` build made two live BOLT12 offer payments on mainnet (10 sats each) to public offers; both settled with matching SHA-256(preimage) payment proofs. A live external payment to an offer issued by the Greenlight Hub is still awaiting a separate payer; self-payment is not a valid test.
 
 ## 7. Open questions and decisions
 
@@ -180,14 +181,15 @@ These are the items that are truly open. Section 8 lists the known limitations, 
 1. **Opt-in acceptance:** Is Greenlight acceptable as an experimental backend behind `GREENLIGHT_ENABLED=true`?
 2. **Review and merge:** Can review start with payment safety, signer lifecycle, JIT, and backup paths, and is the merge order acceptable?
 3. **Product onboarding:** Which official onboarding path should replace developer certificates and manual `glcli` installation?
-4. **Normal BOLT12 ownership:** Who owns the follow-up that wires the existing Greenlight BOLT12 primitives into the normal payment path, transaction history, and NWC? The testing command is not a substitute for that work.
+4. **BOLT12 scope:** Confirm that the current normal BOLT12 offer payment path and amountless offer receive flow are acceptable, and whether NWC BOLT12 methods or raw `lni1...` invoice payment should be added later.
 
 ### Follow-up engineering
 
-1. Normal BOLT12 offer payment in the Send screen and transaction history.
-2. Hold invoices after Blockstream exposes a hold hook.
-3. Full-node export with channels open, if `scheduler export` is supported.
-4. Any follow-up needed after the JIT CLTV confirmation.
+1. Live receive validation with an external payer.
+2. NWC BOLT12 offer methods, if Alby wants them, and raw `lni1...` invoice payment.
+3. Hold invoices after Blockstream exposes a hold hook.
+4. Full-node export with channels open, if `scheduler export` is supported.
+5. Any follow-up needed after the JIT CLTV confirmation.
 
 ## 8. Known limitations, non-goals, and supported behavior
 
@@ -195,7 +197,9 @@ These are the items that are truly open. Section 8 lists the known limitations, 
 |---|---|---|
 | Hold invoices | Platform gap | No hold hook in the hosted node API |
 | `sign_message` | Design choice | Greenlight signer intentionally blocks it |
-| Normal BOLT12 payment | Integration gap | Testing command exists; normal Hub path is not wired |
+| Raw BOLT12 invoice payment | Integration gap | Hub handles `lno1...` offers through `fetchinvoice`; raw `lni1...` payment is not exposed |
+| BOLT12 NWC methods | Scope gap | Normal Send/API path is wired; dedicated NWC BOLT12 methods are not added |
+| BOLT12 fixed-amount offer creation | Scope gap | `MakeOffer` creates amountless offers; payer chooses the amount |
 | VSS | Design choice | LDK-specific backup service; Greenlight uses SCB and `backup.json` |
 | Hosted signet | Not a gap | Request is for provider support, not a code defect |
 | Node alias | Platform limitation | Hosted alias is generated at startup |
@@ -207,6 +211,6 @@ These are the items that are truly open. Section 8 lists the known limitations, 
 1. Blockstream contacts Alby officially and commits to a partner relationship and long-term maintenance.
 2. Alby and Blockstream agree on partner certificates, `glcli` distribution, and support responsibilities.
 3. Alby reviews the backend and merges it behind `GREENLIGHT_ENABLED=true`.
-4. Follow-up work adds hold invoices, normal BOLT12 payment, and full-node export as platform support becomes available.
+4. Follow-up work adds hold invoices, full-node export, and any agreed NWC BOLT12 or raw-invoice follow-ups as platform support becomes available.
 
-The merge does not depend on hold invoices or normal BOLT12 payment. Both are clearly scoped follow-ups. The merge does depend on agreement about official support, certificates, and `glcli` distribution for a frictionless user experience.
+The merge does not depend on hold invoices, full-node export, or NWC BOLT12. Those are clearly scoped follow-ups. The merge does depend on agreement about official support, certificates, and `glcli` distribution for a frictionless user experience.
