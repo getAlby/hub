@@ -6,6 +6,25 @@ export type Bip21Data = {
   lightning?: string; // BOLT11 invoice
 };
 
+// The amount must be a plain decimal with at most 8 decimal places, so it
+// is always a whole number of sats. Anything else (negative, infinite,
+// non-numeric, trailing junk, sub-sat precision) makes the URI invalid,
+// same as an unsupported req- parameter. Zero is rejected too: it cannot
+// be sent, so prefilling it would only look like a broken form.
+function parseAmountSat(amountBtc: string): number {
+  const match = /^(\d*)(?:\.(\d{1,8}))?$/.exec(amountBtc);
+  if (!match || (!match[1] && !match[2])) {
+    throw new Error(`Invalid BIP21 URI: invalid amount "${amountBtc}"`);
+  }
+  const whole = BigInt(match[1] || "0");
+  const fraction = BigInt((match[2] || "").padEnd(8, "0"));
+  const amountSat = whole * 100_000_000n + fraction;
+  if (amountSat <= 0n || amountSat > 2_100_000_000_000_000n) {
+    throw new Error(`Invalid BIP21 URI: invalid amount "${amountBtc}"`);
+  }
+  return Number(amountSat);
+}
+
 export function parseBip21(uri: string): Bip21Data {
   // Strip the bitcoin: scheme (handles bitcoin:, bitcoin://, BITCOIN:, etc.)
   const withoutScheme = uri.replace(/^bitcoin:\/?\/?/i, "");
@@ -43,8 +62,8 @@ export function parseBip21(uri: string): Bip21Data {
     }
 
     const amountBtc = params.get("amount");
-    if (amountBtc) {
-      result.amountSat = Math.round(parseFloat(amountBtc) * 100_000_000);
+    if (amountBtc !== undefined) {
+      result.amountSat = parseAmountSat(amountBtc);
     }
 
     const label = params.get("label");
