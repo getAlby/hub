@@ -143,6 +143,14 @@ func (m *mockNode) Decode(ctx context.Context, req *clngrpc.DecodeRequest) (*cln
 	hash := append([]byte(nil), m.bolt12Hash...)
 	amount := m.bolt12AmountMsat
 	m.mu.Unlock()
+	if strings.HasPrefix(lower, "lno1") {
+		desc := "mock bolt12 offer"
+		return &clngrpc.DecodeResponse{
+			ItemType:         clngrpc.DecodeResponse_BOLT12_OFFER,
+			Valid:            true,
+			OfferDescription: &desc,
+		}, nil
+	}
 	if strings.HasPrefix(lower, "lni1") || (bolt12Invoice != "" && lower == strings.ToLower(bolt12Invoice)) {
 		if len(hash) == 0 {
 			sum := sha256.Sum256([]byte("mock-bolt12-preimage"))

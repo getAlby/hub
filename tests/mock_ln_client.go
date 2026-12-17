@@ -87,9 +87,13 @@ type MockLn struct {
 	PayInvoiceErrors           []error
 	PayKeysendResponses        []*lnclient.PayKeysendResponse
 	PayKeysendErrors           []error
+	PayOfferResponses          []*lnclient.PayOfferResponse
+	PayOfferErrors             []error
 	PaymentDelay               *time.Duration
 	Pubkey                     string
 	MockTransaction            *lnclient.Transaction
+	MockOfferInfo              *lnclient.OfferInfo
+	SupportsBolt12             bool
 	LastMinCltvExpiryDelta     *uint64
 	SupportedNotificationTypes *[]string
 }
@@ -129,7 +133,9 @@ func (mln *MockLn) SendKeysend(amountMsat uint64, destination string, custom_rec
 }
 
 func (mln *MockLn) GetInfo(ctx context.Context) (info *lnclient.NodeInfo, err error) {
-	return &MockNodeInfo, nil
+	nodeInfo := MockNodeInfo
+	nodeInfo.SupportsBolt12 = mln.SupportsBolt12
+	return &nodeInfo, nil
 }
 
 func (mln *MockLn) MakeInvoice(ctx context.Context, amountMsat int64, description string, descriptionHash string, expiry int64, throughNodePubkey *string) (transaction *lnclient.Transaction, err error) {
@@ -271,7 +277,34 @@ func (mln *MockLn) ExecuteCustomNodeCommand(ctx context.Context, command *lnclie
 }
 
 func (mln *MockLn) MakeOffer(ctx context.Context, description string) (string, error) {
-	return "", errors.New("not supported")
+	if mln.SupportsBolt12 {
+		return "lno1mockoffer", nil
+	}
+	return "", lnclient.ErrBolt12Unsupported
+}
+
+func (mln *MockLn) DecodeOffer(ctx context.Context, offer string) (*lnclient.OfferInfo, error) {
+	if !mln.SupportsBolt12 {
+		return nil, lnclient.ErrBolt12Unsupported
+	}
+	if mln.MockOfferInfo != nil {
+		return mln.MockOfferInfo, nil
+	}
+	return &lnclient.OfferInfo{}, nil
+}
+
+func (mln *MockLn) PayOfferSync(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*lnclient.PayOfferResponse, error) {
+	if len(mln.PayOfferResponses) > 0 {
+		response := mln.PayOfferResponses[0]
+		var err error
+		if len(mln.PayOfferErrors) > 0 {
+			err = mln.PayOfferErrors[0]
+			mln.PayOfferErrors = mln.PayOfferErrors[1:]
+		}
+		mln.PayOfferResponses = mln.PayOfferResponses[1:]
+		return response, err
+	}
+	return &lnclient.PayOfferResponse{Preimage: "123preimage", PaymentHash: MockPaymentHash}, nil
 }
 
 func (mln *MockLn) ListOnchainTransactions(ctx context.Context) ([]lnclient.OnchainTransaction, error) {

@@ -11,6 +11,8 @@ import (
 	"github.com/getAlby/hub/lnclient"
 )
 
+func u64Ptr(v uint64) *uint64 { return &v }
+
 func bolt12OfferFixture(t *testing.T, node *mockNode, amountMsat uint64) (offer, invoice, preimage, hash string) {
 	t.Helper()
 	pre := []byte("0123456789abcdef0123456789abcdef")
@@ -28,7 +30,7 @@ func TestPayOfferSyncFetchesInvoiceAndVerifiesPreimage(t *testing.T) {
 	defer cleanup()
 
 	offer, invoice, preimage, hash := bolt12OfferFixture(t, node, 5000)
-	resp, err := svc.PayOfferSync(context.Background(), offer, 5000, "thanks")
+	resp, err := svc.PayOfferSync(context.Background(), offer, u64Ptr(5000), "thanks")
 	if err != nil {
 		t.Fatalf("PayOfferSync failed: %v", err)
 	}
@@ -55,7 +57,7 @@ func TestPayOfferSyncRejectsBolt12Invoice(t *testing.T) {
 	defer cleanup()
 
 	_, invoice, _, _ := bolt12OfferFixture(t, node, 2000)
-	_, err := svc.PayOfferSync(context.Background(), invoice, 0, "")
+	_, err := svc.PayOfferSync(context.Background(), invoice, nil, "")
 	if !errors.Is(err, ErrInvalidInvoice) {
 		t.Fatalf("PayOfferSync(invoice) error = %v, want ErrInvalidInvoice", err)
 	}
@@ -70,7 +72,7 @@ func TestPayOfferSyncRejectsInvalidInput(t *testing.T) {
 	defer cleanup()
 
 	for _, offer := range []string{"", "lnbc1notanoffer"} {
-		if _, err := svc.PayOfferSync(context.Background(), offer, 1000, ""); !errors.Is(err, ErrInvalidInvoice) {
+		if _, err := svc.PayOfferSync(context.Background(), offer, u64Ptr(1000), ""); !errors.Is(err, ErrInvalidInvoice) {
 			t.Fatalf("PayOfferSync(%q) error = %v, want ErrInvalidInvoice", offer, err)
 		}
 	}
@@ -86,7 +88,7 @@ func TestPayOfferSyncRejectsInvoiceAmountAboveRequest(t *testing.T) {
 
 	_, _, preimage, _ := bolt12OfferFixture(t, node, 8000)
 	node.xpayPreimage = []byte(preimage)
-	_, err := svc.PayOfferSync(context.Background(), "lno1mockoffer", 7000, "")
+	_, err := svc.PayOfferSync(context.Background(), "lno1mockoffer", u64Ptr(7000), "")
 	if !errors.Is(err, ErrInvalidInvoice) {
 		t.Fatalf("error = %v, want ErrInvalidInvoice", err)
 	}
@@ -101,7 +103,7 @@ func TestPayOfferSyncFetchinvoiceFailureDoesNotPay(t *testing.T) {
 	svc, cleanup := newTestService(t, node)
 	defer cleanup()
 
-	_, err := svc.PayOfferSync(context.Background(), "lno1mockoffer", 1000, "")
+	_, err := svc.PayOfferSync(context.Background(), "lno1mockoffer", u64Ptr(1000), "")
 	if err == nil || !strings.Contains(err.Error(), "fetchinvoice failed") {
 		t.Fatalf("error = %v, want fetchinvoice failure", err)
 	}

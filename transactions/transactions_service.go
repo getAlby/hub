@@ -42,6 +42,7 @@ type TransactionsService interface {
 	LookupTransaction(ctx context.Context, paymentHash string, transactionType *string, lnClient lnclient.LNClient, appId *uint) (*Transaction, error)
 	ListTransactions(ctx context.Context, from, until, limit, offset uint64, unpaidOutgoing bool, unpaidIncoming bool, lnClient lnclient.LNClient, appId *uint, forceFilterByAppId bool, filters *ListTransactionsFilters) (transactions []Transaction, totalCount uint64, err error)
 	SendPaymentSync(payReq string, amountMsat *uint64, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
+	PayOfferSync(ctx context.Context, offer string, offerInfo *lnclient.OfferInfo, amountMsat *uint64, payerNote string, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	SendKeysend(amountMsat uint64, destination string, customRecords []lnclient.TLVRecord, preimage string, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	MakeHoldInvoice(ctx context.Context, amountMsat uint64, description string, descriptionHash string, expiry uint64, paymentHash string, minCltvExpiryDelta *uint64, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	SettleHoldInvoice(ctx context.Context, preimage string, lnClient lnclient.LNClient, appId uint) (*Transaction, error)
@@ -335,6 +336,14 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 	}
 
 	payReq = strings.ToLower(payReq)
+	if strings.HasPrefix(payReq, "lno1") {
+		offerInfo, err := lnClient.DecodeOffer(context.Background(), payReq)
+		if err != nil {
+			return nil, err
+		}
+		return svc.PayOfferSync(context.Background(), payReq, offerInfo, amountMsat, "", metadata, lnClient, appId, requestEventId)
+	}
+
 	paymentRequest, err := decodepay.Decodepay(payReq)
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
@@ -494,6 +503,89 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 		return nil, err
 	}
 
+	return settledTransaction, nil
+}
+
+func (svc *transactionsService) PayOfferSync(ctx context.Context, offer string, offerInfo *lnclient.OfferInfo, amountMsat *uint64, payerNote string, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error) {
+	var metadataBytes []byte
+	if metadata != nil {
+		var err error
+		metadataBytes, err = json.Marshal(metadata)
+		if err != nil {
+			return nil, err
+		}
+		if len(metadataBytes) > constants.INVOICE_METADATA_MAX_LENGTH {
+			return nil, fmt.Errorf("encoded payment metadata provided is too large. Limit: %d Received: %d", constants.INVOICE_METADATA_MAX_LENGTH, len(metadataBytes))
+		}
+	}
+
+	paymentAmountMsat := uint64(0)
+	if offerInfo.AmountMsat != nil {
+		paymentAmountMsat = *offerInfo.AmountMsat
+		if amountMsat != nil && *amountMsat != 0 && *amountMsat != paymentAmountMsat {
+			return nil, fmt.Errorf("amount %d does not match the offer amount %d", *amountMsat, paymentAmountMsat)
+		}
+	} else if amountMsat != nil && *amountMsat > 0 {
+		paymentAmountMsat = *amountMsat
+	} else {
+		return nil, errors.New("an amount is required to pay a variable-amount offer")
+	}
+
+	var dbTransaction db.Transaction
+	err := func() error {
+		balanceValidationLock.Lock()
+		defer balanceValidationLock.Unlock()
+		return svc.db.Transaction(func(tx *gorm.DB) error {
+			if err := svc.validateCanPay(tx, appId, paymentAmountMsat, offerInfo.Description, false); err != nil {
+				return err
+			}
+			dbTransaction = db.Transaction{
+				AppId:          appId,
+				RequestEventId: requestEventId,
+				Type:           constants.TRANSACTION_TYPE_OUTGOING,
+				State:          constants.TRANSACTION_STATE_PENDING,
+				FeeReserveMsat: CalculateFeeReserveMsat(paymentAmountMsat),
+				AmountMsat:     paymentAmountMsat,
+				PaymentRequest: strings.ToLower(offer),
+				Description:    offerInfo.Description,
+				Metadata:       datatypes.JSON(metadataBytes),
+			}
+			return tx.Create(&dbTransaction).Error
+		})
+	}()
+	if err != nil {
+		logger.Logger.WithField("offer", offer).WithError(err).Error("Failed to create DB transaction")
+		return nil, err
+	}
+
+	response, err := lnClient.PayOfferSync(ctx, offer, amountMsat, payerNote)
+	if err != nil {
+		if response != nil && response.PaymentHash != "" {
+			if updateErr := svc.db.Model(&dbTransaction).Update("payment_hash", response.PaymentHash).Error; updateErr != nil {
+				logger.Logger.WithField("offer", offer).WithError(updateErr).Error("Failed to persist pending BOLT12 payment hash")
+			}
+		}
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
+			logger.Logger.WithField("offer", offer).WithError(markFailedErr).Error("Failed to mark BOLT12 payment as failed")
+		}
+		return nil, err
+	}
+	if response == nil || response.Preimage == "" || response.PaymentHash == "" {
+		err := errors.New("BOLT12 payment returned no payment proof")
+		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
+			logger.Logger.WithField("offer", offer).WithError(markFailedErr).Error("Failed to mark BOLT12 payment as failed")
+		}
+		return nil, err
+	}
+
+	dbTransaction.PaymentHash = response.PaymentHash
+	settledTransaction, err := svc.markTransactionSettled(&dbTransaction, response.Preimage, response.FeeMsat, false)
+	if err != nil {
+		return nil, err
+	}
 	return settledTransaction, nil
 }
 
@@ -1641,6 +1733,7 @@ func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transac
 			"FeeReserveMsat": 0,
 			"SettledAt":      &settledAt,
 			"SelfPayment":    selfPayment,
+			"PaymentHash":    dbTransaction.PaymentHash,
 		}).Error
 		if err != nil {
 			logger.Logger.WithFields(logrus.Fields{

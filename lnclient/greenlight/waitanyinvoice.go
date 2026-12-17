@@ -259,6 +259,8 @@ func (g *GreenlightService) paidInvoiceTransaction(ctx context.Context, resp *cl
 	}
 	if resp.Bolt11 != nil {
 		tx.Invoice = *resp.Bolt11
+	} else if resp.Bolt12 != nil {
+		tx.Invoice = *resp.Bolt12
 	}
 	if resp.Description != nil {
 		tx.Description = *resp.Description

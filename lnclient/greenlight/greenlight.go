@@ -465,12 +465,13 @@ func (g *GreenlightService) GetInfo(ctx context.Context) (*lnclient.NodeInfo, er
 	}
 
 	return &lnclient.NodeInfo{
-		Alias:       resp.GetAlias(),
-		Color:       hex.EncodeToString(resp.Color),
-		Pubkey:      hex.EncodeToString(resp.Id),
-		Network:     resp.Network,
-		BlockHeight: resp.Blockheight,
-		BlockHash:   "",
+		Alias:          resp.GetAlias(),
+		Color:          hex.EncodeToString(resp.Color),
+		Pubkey:         hex.EncodeToString(resp.Id),
+		Network:        resp.Network,
+		BlockHeight:    resp.Blockheight,
+		BlockHash:      "",
+		SupportsBolt12: true,
 	}, nil
 }
 
@@ -1924,7 +1925,11 @@ func (g *GreenlightService) ExecuteCustomNodeCommand(ctx context.Context, comman
 		if strings.TrimSpace(offer) == "" {
 			return nil, fmt.Errorf("offer is required")
 		}
-		res, err := g.PayOfferSync(ctx, offer, amount, payerNote)
+		var amountPtr *uint64
+		if amount > 0 {
+			amountPtr = &amount
+		}
+		res, err := g.PayOfferSync(ctx, offer, amountPtr, payerNote)
 		if err != nil {
 			return nil, err
 		}
@@ -1940,10 +1945,8 @@ func (g *GreenlightService) ExecuteCustomNodeCommand(ctx context.Context, comman
 
 func (g *GreenlightService) clnInvoiceToTransaction(ctx context.Context, invoice *clngrpc.ListinvoicesInvoices) (*lnclient.Transaction, error) {
 	var invstring string
-	var bolt11Invoice string
 	if invoice.Bolt11 != nil {
 		invstring = *invoice.Bolt11
-		bolt11Invoice = *invoice.Bolt11
 	} else if invoice.Bolt12 != nil {
 		invstring = *invoice.Bolt12
 	} else {
@@ -2030,7 +2033,7 @@ func (g *GreenlightService) clnInvoiceToTransaction(ctx context.Context, invoice
 
 	transaction := &lnclient.Transaction{
 		Type:            "incoming",
-		Invoice:         bolt11Invoice,
+		Invoice:         invstring,
 		Description:     description,
 		DescriptionHash: description_hash,
 		IsKeysend:       isKeysendLabel(invoice.Label),
