@@ -1,14 +1,26 @@
 import React from "react";
 import { useLocation, useNavigate } from "react-router";
+import { ArrowLeftIcon } from "lucide-react";
 import { toast } from "sonner";
-import { ReceiptTextIcon } from "lucide-react";
 import type { Invoice } from "@getalby/lightning-tools/bolt11";
 import AppHeader from "src/components/AppHeader";
 import { CurrencyInputField } from "src/components/CurrencyInputField";
+import { FormattedBitcoinAmount } from "src/components/FormattedBitcoinAmount";
+import { InsufficientLightningBalanceAlert } from "src/components/InsufficientLightningBalanceAlert";
 import Loading from "src/components/Loading";
+import { PaymentFailedAlert } from "src/components/PaymentFailedAlert";
+import { PendingPaymentAlert } from "src/components/PendingPaymentAlert";
+import {
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "src/components/ui/card";
 import { LinkButton } from "src/components/ui/custom/link-button";
 import { LoadingButton } from "src/components/ui/custom/loading-button";
 import { useBalances } from "src/hooks/useBalances";
+import PayFromSelect from "src/screens/wallet/send/PayFromSelect";
 import { PayInvoiceRequest, PayInvoiceResponse } from "src/types";
 import { request } from "src/utils/request";
 
@@ -19,6 +31,7 @@ export default function PayOffer() {
 
   const offer = state?.args?.offer as string | undefined;
   const [amountSat, setAmountSat] = React.useState("");
+  const [appId, setAppId] = React.useState<number>();
   const [isLoading, setLoading] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState("");
 
@@ -28,15 +41,16 @@ export default function PayOffer() {
     }
   }, [navigate, offer]);
 
-  const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const confirmPayment = async () => {
     if (!offer) {
       return;
     }
     setErrorMessage("");
     try {
       setLoading(true);
-      const payload: PayInvoiceRequest = {};
+      const payload: PayInvoiceRequest = {
+        fromAppId: appId,
+      };
       if (amountSat) {
         payload.amountSat = Number(amountSat);
       }
@@ -85,40 +99,54 @@ export default function PayOffer() {
   return (
     <div className="grid gap-4">
       <AppHeader pageTitle="Pay BOLT-12 Offer" title="Pay BOLT-12 Offer" />
+      <div className="max-w-lg grid gap-4">
+        <PendingPaymentAlert />
+        {errorMessage && (
+          <PaymentFailedAlert errorMessage={errorMessage} invoice={offer} />
+        )}
+      </div>
       <div className="w-full md:max-w-lg">
-        <form onSubmit={onSubmit} className="grid gap-6">
-          <div className="grid gap-2">
-            <div className="flex items-start gap-2 rounded-md border p-3">
-              <ReceiptTextIcon className="size-4 mt-0.5 shrink-0 text-muted-foreground" />
-              <p className="text-xs break-all line-clamp-3">{offer}</p>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-center">Confirm Payment</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-6 pt-2">
+            <CurrencyInputField
+              id="amount"
+              label="Amount"
+              valueSat={amountSat}
+              onValueSatChange={setAmountSat}
+              minSat={1}
+              maxSat={balances.lightning.totalSpendableSat}
+              description="Leave empty if the offer already fixes the amount."
+              autoFocus
+            />
+          </CardContent>
+          <CardFooter className="flex flex-col gap-2 pt-2">
+            <PayFromSelect appId={appId} onChange={setAppId} />
+            <InsufficientLightningBalanceAlert
+              className="mb-2"
+              amountSat={+amountSat || 0}
+            />
+            <LoadingButton
+              onClick={confirmPayment}
+              loading={isLoading}
+              className="w-full"
+            >
+              Confirm Payment
+            </LoadingButton>
+            <div className="flex items-center justify-between gap-2 text-muted-foreground text-xs sensitive slashed-zero">
+              Lightning Balance:{" "}
+              <FormattedBitcoinAmount
+                amountMsat={balances.lightning.totalSpendableMsat}
+              />
             </div>
-          </div>
-          <CurrencyInputField
-            id="amount"
-            valueSat={amountSat}
-            onValueSatChange={setAmountSat}
-            minSat={1}
-            maxSat={balances.lightning.totalSpendableSat}
-            description="Leave empty if the offer already specifies the amount."
-            contextRows={[
-              {
-                label: "Lightning balance",
-                amountSat: balances.lightning.totalSpendableSat,
-              },
-            ]}
-          />
-          {errorMessage && (
-            <p className="text-sm text-destructive break-anywhere">{errorMessage}</p>
-          )}
-          <div className="flex gap-2">
-            <LinkButton to="/wallet/send" variant="outline">
+            <LinkButton to="/wallet/send" variant="link" className="w-full">
+              <ArrowLeftIcon className="w-4 h-4 mr-2" />
               Back
             </LinkButton>
-            <LoadingButton loading={isLoading} type="submit" className="flex-1">
-              Pay Offer
-            </LoadingButton>
-          </div>
-        </form>
+          </CardFooter>
+        </Card>
       </div>
     </div>
   );
