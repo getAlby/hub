@@ -130,6 +130,11 @@ func TestMarkSettled_App_BudgetWarningFromFee(t *testing.T) {
 	assert.NoError(t, err)
 	consumedEvents := mockEventConsumer.WaitForConsumedEvents(2)
 	assert.Equal(t, 2, len(consumedEvents))
+	eventNames := []string{}
+	for _, consumedEvent := range consumedEvents {
+		eventNames = append(eventNames, consumedEvent.Event)
+	}
+	assert.Contains(t, eventNames, "nwc_budget_warning")
 }
 
 func TestSendPaymentSync_App_BudgetExceeded(t *testing.T) {
