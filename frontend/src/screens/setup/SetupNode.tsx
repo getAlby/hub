@@ -6,6 +6,7 @@ import { Button } from "src/components/ui/button";
 import { cn } from "src/lib/utils";
 import { BackendType } from "src/types";
 
+import { useInfo } from "src/hooks/useInfo";
 import { backendTypeConfigs } from "src/lib/backendType";
 import useSetupStore from "src/state/SetupStore";
 
@@ -19,6 +20,7 @@ const backendTypeDisplayConfigList = Object.entries(backendTypeConfigs).map(
 export function SetupNode() {
   const navigate = useNavigate();
   const setupStore = useSetupStore();
+  const { data: info } = useInfo();
   const [selectedBackendType, setSelectedBackupType] =
     React.useState<BackendType>();
 
@@ -42,6 +44,10 @@ export function SetupNode() {
       <div className="flex flex-col gap-5 w-full mt-6">
         <div className="w-full grid grid-cols-2 gap-3">
           {backendTypeDisplayConfigList
+            .filter(
+              (item) =>
+                item.backendType !== "GREENLIGHT" || !!info?.greenlightEnabled
+            )
             .filter((item) =>
               hasImportedMnemonic
                 ? backendTypeConfigs[item.backendType].hasMnemonic
@@ -57,7 +63,14 @@ export function SetupNode() {
                 onClick={() => setSelectedBackupType(item.backendType)}
               >
                 <div className="h-6 w-6">{item.icon}</div>
-                {item.title}
+                <div className="flex flex-col items-center gap-0.5">
+                  {item.title}
+                  {item.subtitle && (
+                    <span className="text-muted-foreground text-xs">
+                      {item.subtitle}
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
         </div>

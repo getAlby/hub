@@ -23,6 +23,9 @@ type NodeInfo struct {
 	Network     string
 	BlockHeight uint32
 	BlockHash   string
+	// SupportsBolt12 is true for backends that can create offers and pay
+	// BOLT12 offers (MakeOffer, DecodeOffer, PayOfferSync).
+	SupportsBolt12 bool
 }
 
 // TODO: use uint for fields that cannot be negative
@@ -79,6 +82,12 @@ type LNClient interface {
 	UpdateChannel(ctx context.Context, updateChannelRequest *UpdateChannelRequest) error
 	DisconnectPeer(ctx context.Context, peerId string) error
 	MakeOffer(ctx context.Context, description string) (string, error)
+	// DecodeOffer decodes a BOLT12 offer. Backends without BOLT12 support
+	// return ErrBolt12Unsupported.
+	DecodeOffer(ctx context.Context, offer string) (*OfferInfo, error)
+	// PayOfferSync pays a BOLT12 offer. Backends without BOLT12 support
+	// return ErrBolt12Unsupported.
+	PayOfferSync(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*PayOfferResponse, error)
 	GetNewOnchainAddress(ctx context.Context) (string, error)
 	// GetUnusedOnchainAddress returns an address of the wallet that has not
 	// received a payment yet, as far as the wallet knows.
@@ -201,6 +210,11 @@ type PayOfferResponse = struct {
 
 type PayKeysendResponse struct {
 	FeeMsat uint64
+	// Preimage and PaymentHash are set by backends that derive their own
+	// keysend preimage (CLN-family, e.g. Greenlight) to the values that
+	// settled. Backends that honour the caller's preimage leave them empty.
+	Preimage    string
+	PaymentHash string
 }
 
 type BalancesResponse struct {
@@ -253,6 +267,20 @@ func NewCustomNodeCommandResponseEmpty() *CustomNodeCommandResponse {
 
 var ErrUnknownCustomNodeCommand = errors.New("unknown custom node command")
 
+// ErrBolt12Unsupported is returned by BOLT12 methods of backends without support.
+var ErrBolt12Unsupported = errors.New("bolt12 is not supported by this LN backend")
+
+// ErrOfferWrongNetwork is returned when an offer is restricted to another network.
+var ErrOfferWrongNetwork = errors.New("the offer is for a different network than this node")
+
+// OfferInfo contains the fields needed to validate a BOLT12 offer payment.
+type OfferInfo struct {
+	AmountMsat  *uint64
+	Chains      []string
+	Description string
+	Expired     bool
+}
+
 // default invoice expiry in seconds (1 day)
 const DEFAULT_INVOICE_EXPIRY = 86400
 
@@ -266,3 +294,15 @@ func NewHoldInvoiceCanceledError() error {
 func (err *holdInvoiceCanceledError) Error() string {
 	return "Hold invoice canceled"
 }
+
+// ErrPaymentPending is returned (wrapped) by SendPaymentSync when the outcome
+// of a payment is unknown, e.g. a transport error after the request may have
+// reached a remote node. The payment must stay pending and its budget must
+// not be released: the backend reports the final state later with
+// nwc_lnclient_payment_sent or nwc_lnclient_payment_failed.
+var ErrPaymentPending = errors.New("payment outcome unknown, still pending")
+
+// MetadataRequestedPaymentHash is set on a payment_sent event when the
+// backend settled a keysend under a different payment hash than the one the
+// hub recorded (CLN-family backends derive their own keysend preimage).
+const MetadataRequestedPaymentHash = "requested_payment_hash"
