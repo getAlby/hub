@@ -4,6 +4,8 @@
 
 **Code:** PR [getAlby/hub#2788](https://github.com/getAlby/hub/pull/2788), branch `clean/greenlight`, implementation head `05b20c8a`.
 
+**Known blocker (2026-12-18): BOLT12 receive.** Greenlight's hosted `gl-plugin` panics in `on_invoice_payment` when the BOLT12 invoice has `bolt11: None`; the incoming HTLC stays pending and the invoice remains unpaid. BOLT12 offer creation and outbound offer payment work. Tracked upstream at [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793).
+
 ## 1. What this is
 
 Greenlight is a new Alby Hub backend. The Core Lightning node runs on Blockstream infrastructure, while the VLS signer (the local signer, which signs with the spending keys) and the spending keys stay on the user's Hub. No other Alby Hub backend separates the node from the keys in this way:
@@ -67,7 +69,7 @@ Setup supports two paths:
 | Signer | Supervised `glcli signer run`, health checks, 15-second respawn, SIGTERM to SIGKILL, orphan reaping, seed shredding on stop in mnemonic setup |
 | Payments | BOLT11 pay (BOLT11 is the standard Lightning invoice), keysend (a payment sent without an invoice), pending-payment tracking and reconciliation, verified preimages |
 | Invoices | BOLT11 invoices, LNURL hash invoices, private-channel route hints, LSPS2 JIT receive (just-in-time: a channel is opened on the fly to receive a payment) |
-| BOLT12 | Offer creation, BOLT12 receive flow, and normal BOLT12 offer payment through the Send UI/API and transaction history (decode, `fetchinvoice`, `xpay`, preimage verification, pending hash persistence) |
+| BOLT12 | Offer creation, BOLT12 receive flow (blocked by Greenlight #793), and normal BOLT12 offer payment through the Send UI/API and transaction history (decode, `fetchinvoice`, `xpay`, preimage verification, pending hash persistence) |
 | Channels | List, open, close, update, peers, lock-in monitoring, reconnect of private-channel peers |
 | On-chain | Address generation, balance, transactions, withdraw, redemption |
 | Health | Node watchdog, signer status, degraded boot, health events |
@@ -93,7 +95,7 @@ The four stubs are not hidden failures. They return clear errors. `SignMessage` 
 |---|---|
 | BOLT11 pay and receive | Working |
 | Keysend | Working |
-| BOLT12 offer creation and receive | Working; receive requires the issuer node to be reachable over onion messages |
+| BOLT12 offer creation and receive | Creation works; **receive blocked by [Greenlight #793](https://github.com/Blockstream/greenlight/issues/793)** |
 | BOLT12 offer payment | Working through the normal Send/API transaction path; recorded in transaction history. The `pay_bolt12_offer` testing command remains |
 | Raw BOLT12 invoice payment | Not exposed in the Hub |
 | Hold invoices | Not supported |
@@ -105,7 +107,7 @@ The four stubs are not hidden failures. They return clear errors. `SignMessage` 
 | NIP-47 methods | 10, versus 14 on LDK |
 | NIP-47 notifications | 2, versus 3 on LDK |
 
-Native Greenlight/CLN supports BOLT12 through `offer`, `fetchinvoice`, and `xpay`. The Hub now wires that into the normal payment service: `SendPaymentSync` detects `lno1...`, `DecodeOffer` validates it, `PayOfferSync` fetches and pays the invoice, and the transaction service records pending/settled rows with the payment hash. Offer creation remains amountless; raw `lni1...` invoice payment and NWC BOLT12 methods are not exposed. The testing command remains available for diagnostics.
+Native Greenlight/CLN supports BOLT12 through `offer`, `fetchinvoice`, and `xpay`. The Hub wires that into the normal payment service: `SendPaymentSync` detects `lno1...`, `DecodeOffer` validates it, `PayOfferSync` fetches and pays the invoice, and the transaction service records pending/settled rows with the payment hash. Offer creation remains amountless; raw `lni1...` invoice payment and NWC BOLT12 methods are not exposed. The testing command remains available for diagnostics. **Inbound BOLT12 settle is blocked by [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793)** until the hosted `gl-plugin` handles BOLT12 invoices.
 
 ## 5. Safety, hardening, and operational behavior
 
@@ -161,7 +163,7 @@ An earlier build, from commit `ef7cd8f2`, was exercised on mainnet with real fun
 - Signer kill replacement and Hub orphan reaping
 - Manual LSPS1 channel purchase and channel close
 
-This evidence is historical. It has not been fully re-run on the current head. The current head has passed the automated suite and build checks. On 2026-12-17 the running `alby2` build made two live BOLT12 offer payments on mainnet (10 sats each) to public offers; both settled with matching SHA-256(preimage) payment proofs. A live external payment to an offer issued by the Greenlight Hub is still awaiting a separate payer; self-payment is not a valid test.
+This evidence is historical. It has not been fully re-run on the current head. The current head has passed the automated suite and build checks. On 2026-12-17 the running `alby2` build made two live BOLT12 offer payments on mainnet (10 sats each) to public offers; both settled with matching SHA-256(preimage) payment proofs. On 2026-12-18, manual and automated attempts to pay Greenlight-created BOLT12 offers failed at the issuer: the incoming HTLC reached the node but stayed pending; the live issuer log showed `bolt11: None, bolt12: Some(...)` and the `gl-plugin` `invoice_payment` hook panicked. This is upstream [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793); BOLT12 receive is not working on Greenlight until it is fixed.
 
 ## 7. Open questions and decisions
 

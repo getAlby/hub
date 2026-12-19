@@ -2,9 +2,11 @@
 
 Snapshot: 2026-12-14. This compares the official Alby Hub LDK backend with our Greenlight backend on branch `clean/greenlight` (PR #2788). It is based on the source in this repository, not on marketing claims or README summaries.
 
+**Update 2026-12-18:** BOLT12 receive on Greenlight is blocked by [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793). Offer creation and outbound offer payment work; the normal Send path now covers `lno1...` offers. Any “receive” row below refers to the Hub wiring and is not a working Greenlight receive path until the upstream `gl-plugin` fix ships.
+
 ## Verdict in one paragraph
 
-LDK is the official, embedded-node backend and implements the full 36-method `LNClient` contract. Greenlight compiles the same 36-method contract, but four methods are explicit unsupported stubs (the three hold-invoice methods and `sign_message`) and two are intentional no-ops (`ResetRouter` and `UpdateLastWalletSyncRequest`). The remaining 30 Greenlight methods are implemented. The important platform distinction is that native Greenlight/CLN can create and pay BOLT12 offers, but the Alby Hub Greenlight integration exposes creation, receive, and a testing-only `pay_bolt12_offer` command; it has no normal BOLT12 payment path. LDK also has BOLT12 offer creation, and its existing `pay_bolt12_offer` testing command can pay an offer, but the normal LDK Hub path is BOLT11-only.
+LDK is the official, embedded-node backend and implements the full 36-method `LNClient` contract. Greenlight compiles the same 36-method contract, but four methods are explicit unsupported stubs (the three hold-invoice methods and `sign_message`) and two are intentional no-ops (`ResetRouter` and `UpdateLastWalletSyncRequest`). The remaining 30 Greenlight methods are implemented. The important platform distinction is that native Greenlight/CLN can create and pay BOLT12 offers, but the Alby Hub Greenlight integration exposes creation, outbound offer payment, and receive plumbing; receive is blocked by Greenlight #793, and the outbound normal Send path is covered elsewhere in this repo. LDK also has BOLT12 offer creation, and its existing `pay_bolt12_offer` testing command can pay an offer, but the normal LDK Hub path is BOLT11-only.
 
 ## Terms used here
 
@@ -53,7 +55,8 @@ The backend implementations differ in how they satisfy the contract, not in the 
 | BOLT11 pay | Yes | Yes | Both use BOLT11 at the Hub payment boundary. |
 | Keysend | Yes | Yes | Greenlight records the CLN-derived preimage and payment hash. |
 | BOLT12 offer create | Yes | Yes | Both implement `MakeOffer`. |
-| BOLT12 offer pay | Testing command only, offers only | Native CLN supports it; Hub integration has a testing-only `pay_bolt12_offer` command, but no normal payment path | See section 8. |
+| BOLT12 offer receive | Yes | **Blocked** | Hub receive plumbing exists, but Greenlight's hosted `gl-plugin` fails on BOLT12 `invoice_payment` ([#793](https://github.com/Blockstream/greenlight/issues/793)). |
+| BOLT12 offer pay | Testing command only, offers only | Native CLN supports it; the normal Send/API path pays offers through the transaction service; `pay_bolt12_offer` remains | See section 8. |
 | Raw BOLT12 invoice pay | Not exposed in normal Hub payment path | Native CLN supports it; Hub integration does not expose it | Do not confuse native capability with Hub integration. |
 | Hold invoices | Yes | No | Greenlight returns explicit errors because hosted nodes have no plugin hook. |
 | JIT / LSPS2 receive | Yes | Yes | Both use Hub-side JIT logic. Greenlight also supports its own LSPS2 client path. |

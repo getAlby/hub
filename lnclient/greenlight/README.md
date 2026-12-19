@@ -18,9 +18,10 @@ stay local. Every other backend bundles both together:
 | Bark | Cloud | Cloud (custodial) |
 | **Greenlight** | **Cloud** | **Local** |
 
-You get CLN core features such as BOLT12 receive and keysend, without managing
-disk or node uptime yourself. BOLT12 is the Lightning standard for payment
-offers, and keysend is a payment sent without an invoice. If you lack inbound
+You get CLN core features such as keysend, without managing
+disk or node uptime yourself. **BOLT12 receive is currently blocked on Greenlight:** the hosted node can create BOLT12 offers and pay external offers, but an incoming BOLT12 payment never settles because Greenlight's server-side `gl-plugin` panics in its `invoice_payment` hook — see [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793). BOLT11 receive and send work normally.
+
+BOLT12 is the Lightning standard for payment offers, and keysend is a payment sent without an invoice. If you lack inbound
 liquidity, meaning the capacity to receive payments, Blockstream's Lightning
 Service Provider (LSP) can open a channel just in time, when a payment
 arrives. This uses the LSPS2 protocol and is called JIT/LSPS2. Channels can
@@ -87,7 +88,7 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 |---|---|---|
 | Node alias | yes (startup config) | **no**: the hosted node's alias is generated at startup; CLN rejects `setconfig alias` as a non-dynamic option, and Greenlight's scheduler/`glcli` expose no alias field |
 | Pay / keysend result | sync, plus events | sync, plus reconciler events (regtest verified) |
-| BOLT12 offers | create + pay (`pay_bolt12_offer`, testing command) | native CLN: create + pay; **Alby Hub integration: create + receive + testing pay command** |
+| BOLT12 offers | create + pay (`pay_bolt12_offer`, testing command) | native CLN: create + pay; **Alby Hub: create + pay via normal Send/API; receive blocked by [Greenlight #793](https://github.com/Blockstream/greenlight/issues/793)** |
 | Payment received / sent notifications | yes | yes |
 | Hold invoices | yes | **no**: hosted nodes run no plugins |
 | sign_message | yes | **no**: intentionally blocked by the Greenlight signer (GL#739, by design); older node stacks wedged on it |
@@ -99,9 +100,11 @@ GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
 | Closed channels in list | dropped | hidden once all on-chain outputs are resolved; own force-close funds shown as pending |
 | Custom node commands | some | `resolve-payment`, `pay_bolt12_offer` |
 
-## BOLT12 offer payment (testing only)
+## BOLT12 offers and payments
 
-The HTTP command path supports the same testing command as LDK:
+**Known blocker — receive:** a BOLT12 offer created on Greenlight can be shared and paid by an external client, but the Greenlight-hosted node will not settle the incoming BOLT12 payment until [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793) is fixed. BOLT12 offer creation and outbound payment work.
+
+The normal Send screen/API accepts `lno1...` offers through the transaction service and records pending/settled rows. The Debug Tools command remains available for diagnostics:
 
 ```sh
 pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
@@ -111,7 +114,7 @@ pay_bolt12_offer --offer lno1... --amount 1000000 --payer_note "test"
 - Greenlight calls `fetchinvoice`, decodes the returned BOLT12 invoice to get the payment hash, pays it with `xpay`, and verifies `sha256(preimage) == payment_hash`.
 - The command accepts offers (`lno1...`) only; raw BOLT12 invoices (`lni1...`) are rejected to match LDK.
 - The offer issuer must be reachable through onion messaging. A self-offer can fail even though the node is capable.
-- This is a Debug Tools path. It is not recorded in Hub transaction history and is not a normal Send-screen or NWC payment.
+- The command is a diagnostic path and is not recorded in Hub transaction history; use the normal Send path for a recorded payment.
 
 ## Backups and exit strategy
 

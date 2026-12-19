@@ -1,17 +1,19 @@
 # BOLT12 on Greenlight: first-principles study
 
-**Status:** implemented on this branch. This document records the analysis that led to the implementation.
+**Status:** implemented on this branch, except BOLT12 receive, which is blocked upstream. This document records the analysis that led to the implementation.
 **Scope:** native Greenlight/CLN, Alby Hub's LDK backend, and the current Greenlight backend.
 **Question:** can Greenlight create, receive, and pay BOLT12 offers through Alby Hub as normally as BOLT11?
 
 ## Verdict
 
-Yes. Greenlight runs a hosted Core Lightning node, and CLN's BOLT12 implementation is already native: `offer`, `decode`, `fetchinvoice`, and `xpay` are exposed over `cln-grpc`, and the generated Greenlight client already contains them. The missing part was Hub integration, not Greenlight capability.
+**Not yet for receiving.** Greenlight runs a hosted Core Lightning node, and CLN's BOLT12 implementation is already native: `offer`, `decode`, `fetchinvoice`, and `xpay` are exposed over `cln-grpc`, and the generated Greenlight client already contains them. The missing parts were Hub integration and one Greenlight server-side bug.
 
-The implementation now provides:
+**Blocked (2026-12-18):** a BOLT12 invoice paid to a Greenlight-hosted node never settles. Greenlight's `gl-plugin` `on_invoice_payment` hook calls `invoice.bolt11.unwrap()`, but a BOLT12 invoice has `bolt11: None`; the hook panics, CLN holds the incoming HTLC pending, and the invoice stays unpaid. Tracked at [Blockstream/greenlight#793](https://github.com/Blockstream/greenlight/issues/793). BOLT12 offer creation and outbound offer payment work.
+
+The implementation provides:
 
 - variable-amount offer creation through `MakeOffer` → CLN `offer`,
-- incoming BOLT12 payments through the existing invoice pump, and
+- BOLT12 receive plumbing through the invoice pump — **blocked by Greenlight #793**, and
 - a normal Hub send path for `lno1...` offers: `SendPaymentSync` detects offers, `DecodeOffer` validates them, `PayOfferSync` fetches and pays the invoice, and the transaction service records pending/settled rows with the payment hash.
 
 The sections below are the pre-implementation analysis; they explain why the integration has this shape.
