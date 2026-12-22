@@ -251,6 +251,9 @@ func (api *api) UpdateApp(userApp *db.App, updateAppRequest *UpdateAppRequest) e
 
 			// Use existing values as defaults
 			if len(existingPermissions) > 0 {
+				// All permissions of an app share one expiry: keep it also
+				// for an app without pay_invoice
+				expiresAt = existingPermissions[0].ExpiresAt
 				// Find pay_invoice permission for budget-related fields
 				for _, perm := range existingPermissions {
 					if perm.Scope == constants.PAY_INVOICE_SCOPE {
