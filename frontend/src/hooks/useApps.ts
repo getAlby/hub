@@ -21,7 +21,7 @@ export function useApps(
   const offset = (page - 1) * limit;
   return useSWR<ListAppsResponse>(
     isEnabled
-      ? `/api/apps?limit=${limit}&offset=${offset}&filters=${JSON.stringify(filters || {})}&order_by=${orderBy || ""}`
+      ? `/api/apps?limit=${limit}&offset=${offset}&filters=${encodeURIComponent(JSON.stringify(filters || {}))}&order_by=${orderBy || ""}`
       : undefined,
     swrFetcher
   );

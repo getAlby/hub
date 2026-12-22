@@ -57,6 +57,9 @@ const (
 // accounting for encryption and other metadata in the response, this is set to 4096 characters
 const INVOICE_METADATA_MAX_LENGTH = 4096
 
+// the total bitcoin supply (21 million BTC) in millisats. No payment can be larger than this
+const MAX_PAYMENT_AMOUNT_MSAT = uint64(21_000_000 * 100_000_000 * 1000)
+
 // errors used by NIP-47 and the transaction service
 const (
 	ERROR_INTERNAL               = "INTERNAL"

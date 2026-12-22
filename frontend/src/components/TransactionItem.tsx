@@ -32,6 +32,7 @@ import {
 import { useApp } from "src/hooks/useApp";
 import { useSwap } from "src/hooks/useSwaps";
 import { asString, asStringRecord, cn, getAppDisplayName } from "src/lib/utils";
+import { convertMsatToSat } from "src/utils/bitcoinFormatting";
 import { Transaction } from "src/types";
 
 dayjs.extend(relativeTime);
@@ -70,6 +71,8 @@ function TransactionItem({ tx, transactionListKey }: Props) {
   const labels = asStringRecord(tx.metadata?.user_labels);
   const labelEntries = Object.entries(labels);
   const type = tx.type;
+  // amounts spent are rounded up, so a sub-sat payment shows as 1 sat rather than 0
+  const amountSat = convertMsatToSat(tx.amountMsat, type == "outgoing");
   const updatedAt = dayjs(tx.updatedAt).local();
 
   const pubkey = asString(tx.metadata?.nostr?.pubkey);
@@ -222,13 +225,14 @@ function TransactionItem({ tx, transactionListKey }: Props) {
                   {type == "outgoing" ? "-" : "+"}
                   <FormattedBitcoinAmount
                     amountMsat={tx.amountMsat}
+                    roundUp={type == "outgoing"}
                     className="font-medium"
                   />
                 </p>
               </div>
               <FormattedFiatAmount
                 className="text-xs md:text-base"
-                amountSat={tx.amountSat}
+                amountSat={amountSat}
               />
             </div>
           </div>
@@ -251,9 +255,12 @@ function TransactionItem({ tx, transactionListKey }: Props) {
             <div className="ml-4">
               <p className="text-xl md:text-2xl font-semibold sensitive">
                 {tx.type === "outgoing" ? "-" : "+"}
-                <FormattedBitcoinAmount amountMsat={tx.amountMsat} />
+                <FormattedBitcoinAmount
+                  amountMsat={tx.amountMsat}
+                  roundUp={type == "outgoing"}
+                />
               </p>
-              <FormattedFiatAmount amountSat={tx.amountSat} />
+              <FormattedFiatAmount amountSat={amountSat} />
             </div>
           </div>
           {app && (
@@ -296,7 +303,10 @@ function TransactionItem({ tx, transactionListKey }: Props) {
           </TransactionDetailRow>
           {tx.state != "failed" && (
             <TransactionDetailRow label="Fee">
-              <FormattedBitcoinAmount amountMsat={tx.feesPaidMsat} />
+              <FormattedBitcoinAmount
+                amountMsat={tx.feesPaidMsat}
+                roundUp={type == "outgoing"}
+              />
               {type == "outgoing" && tx.amountMsat > 0 && (
                 <>
                   &nbsp;({((tx.feesPaidMsat / tx.amountMsat) * 100).toFixed(2)}

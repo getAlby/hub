@@ -6,13 +6,15 @@ import { BitcoinDisplayFormat } from "src/types";
  * @param amountMsat - Amount in millisatoshis
  * @param displayFormat - Display format (required)
  * @param showSymbol - Whether to show the symbol/unit
+ * @param roundUp - Round up to the next whole sat instead of down. Use for amounts spent, so a sub-sat payment shows as 1 sat rather than 0
  */
 export function formatBitcoinAmount(
   amountMsat: number,
   displayFormat: BitcoinDisplayFormat,
-  showSymbol: boolean = true
+  showSymbol: boolean = true,
+  roundUp: boolean = false
 ): string {
-  const sats = Math.floor(amountMsat / 1000);
+  const sats = convertMsatToSat(amountMsat, roundUp);
   const formattedNumber = new Intl.NumberFormat().format(sats);
 
   if (!showSymbol) {
@@ -24,4 +26,16 @@ export function formatBitcoinAmount(
   } else {
     return `${formattedNumber} sats`;
   }
+}
+
+/**
+ * Utility function to convert millisatoshis to whole satoshis
+ * @param amountMsat - Amount in millisatoshis
+ * @param roundUp - Round up to the next whole sat instead of down. Use for amounts spent, so a sub-sat payment counts as 1 sat rather than 0
+ */
+export function convertMsatToSat(
+  amountMsat: number,
+  roundUp: boolean = false
+): number {
+  return roundUp ? Math.ceil(amountMsat / 1000) : Math.floor(amountMsat / 1000);
 }

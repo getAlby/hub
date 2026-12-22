@@ -100,6 +100,7 @@ export function AppCardConnectionInfo({
               <p className="text-xl font-medium">
                 <FormattedBitcoinAmount
                   amountMsat={connection.budgetUsageMsat}
+                  roundUp
                 />
               </p>
             </div>

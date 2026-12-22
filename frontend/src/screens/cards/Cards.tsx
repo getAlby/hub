@@ -66,11 +66,7 @@ import { sendEvent } from "src/utils/sendEvent";
 type Region = "Global" | "US" | "EU" | "UK" | "LATAM" | "Africa" | "Asia";
 
 type FeatureFilter =
-  | "ApplePay"
-  | "GooglePay"
-  | "Self-custody"
-  | "Lightning-native"
-  | "No KYC";
+  "ApplePay" | "GooglePay" | "Self-custody" | "Lightning-native" | "No KYC";
 
 type Provider = {
   id: string;

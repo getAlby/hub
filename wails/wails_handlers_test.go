@@ -2,6 +2,7 @@ package wails
 
 import (
 	"context"
+	"net/url"
 	"strconv"
 	"testing"
 
@@ -15,11 +16,17 @@ import (
 type mockRouterAPI struct {
 	api.API
 	paidInvoices []string
+	appsFilters  api.ListAppsFilters
 }
 
 func (m *mockRouterAPI) SendPayment(ctx context.Context, invoice string, amountMsat *uint64, metadata map[string]interface{}, fromAppId *uint) (*api.SendPaymentResponse, error) {
 	m.paidInvoices = append(m.paidInvoices, invoice)
 	return &api.SendPaymentResponse{}, nil
+}
+
+func (m *mockRouterAPI) ListApps(limit uint64, offset uint64, filters api.ListAppsFilters, orderBy string) (*api.ListAppsResponse, error) {
+	m.appsFilters = filters
+	return &api.ListAppsResponse{}, nil
 }
 
 func (m *mockRouterAPI) LookupSwap(swapId string) (*api.LookupSwapResponse, error) {
@@ -67,4 +74,13 @@ func TestWailsRequestRouter_PaymentRouteRequiresPost(t *testing.T) {
 
 	assert.Empty(t, mockAPI.paidInvoices)
 	assert.Equal(t, "Unhandled route: GET "+route, response.Error)
+}
+
+func TestWailsRequestRouter_ListAppsDecodesFilters(t *testing.T) {
+	app, mockAPI := newTestWailsApp()
+
+	response := app.WailsRequestRouter("/api/apps?filters="+url.QueryEscape(`{"name":"A&B"}`), "GET", "")
+
+	assert.Empty(t, response.Error)
+	assert.Equal(t, "A&B", mockAPI.appsFilters.Name)
 }

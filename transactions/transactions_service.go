@@ -60,6 +60,10 @@ const (
 // transactions from concurrent goroutines.
 var balanceValidationLock = &sync.Mutex{}
 
+// Prevent races when checking the payment hash and creating hold invoices
+// from concurrent goroutines.
+var makeHoldInvoiceLock = &sync.Mutex{}
+
 type Transaction = db.Transaction
 
 type ListTransactionsFilters struct {
@@ -257,6 +261,23 @@ func (svc *transactionsService) MakeHoldInvoice(ctx context.Context, amountMsat 
 		if len(metadataBytes) > constants.INVOICE_METADATA_MAX_LENGTH {
 			return nil, fmt.Errorf("encoded invoice metadata provided is too large. Limit: %d Received: %d", constants.INVOICE_METADATA_MAX_LENGTH, len(metadataBytes))
 		}
+	}
+
+	makeHoldInvoiceLock.Lock()
+	defer makeHoldInvoiceLock.Unlock()
+
+	paymentHash = strings.ToLower(paymentHash)
+	var existingTransaction db.Transaction
+	result := svc.db.Limit(1).Find(&existingTransaction, &db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		PaymentHash: paymentHash,
+	})
+	if result.Error != nil {
+		logger.Logger.WithField("payment_hash", paymentHash).WithError(result.Error).Error("Failed to check for existing transaction")
+		return nil, result.Error
+	}
+	if result.RowsAffected > 0 {
+		return nil, errors.New("an invoice with this payment hash already exists")
 	}
 
 	lnClientTransaction, err := lnClient.MakeHoldInvoice(ctx, int64(amountMsat), description, descriptionHash, int64(expiry), paymentHash, minCltvExpiryDelta)
@@ -1175,6 +1196,11 @@ func (svc *transactionsService) interceptSelfHoldPayment(paymentRequest string, 
 }
 
 func (svc *transactionsService) validateCanPay(tx *gorm.DB, appId *uint, amountMsat uint64, description string, selfPayment bool) error {
+	// no payment can exceed the total bitcoin supply
+	if amountMsat > constants.MAX_PAYMENT_AMOUNT_MSAT {
+		return errors.New("the amount is too large")
+	}
+
 	amountWithFeeReserveMsat := amountMsat
 	if !selfPayment {
 		amountWithFeeReserveMsat += CalculateFeeReserveMsat(amountMsat)
@@ -1234,7 +1260,9 @@ func (svc *transactionsService) validateCanPay(tx *gorm.DB, appId *uint, amountM
 			if err != nil {
 				return fmt.Errorf("failed to calculate budget usage for app: %w", err)
 			}
-			if int(amountWithFeeReserveMsat/1000) > appPermission.MaxAmountSat-int(budgetUsageMsat/1000) {
+			// compare in msats rather than rounding to sats
+			maxAmountMsat := uint64(appPermission.MaxAmountSat) * 1000
+			if budgetUsageMsat+amountWithFeeReserveMsat > maxAmountMsat {
 				message := NewQuotaExceededError().Error()
 				if description != "" {
 					message += " " + description

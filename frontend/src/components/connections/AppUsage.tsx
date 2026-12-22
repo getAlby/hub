@@ -28,6 +28,7 @@ import { useDeleteLightningAddress } from "src/hooks/useDeleteLightningAddress";
 import { useTransactions } from "src/hooks/useTransactions";
 import { copyToClipboard } from "src/lib/clipboard";
 import { asString, cn, getBudgetRenewalLabel } from "src/lib/utils";
+import { convertMsatToSat } from "src/utils/bitcoinFormatting";
 import { App, Transaction } from "src/types";
 
 export function AppUsage({ app }: { app: App }) {
@@ -53,10 +54,14 @@ export function AppUsage({ app }: { app: App }) {
     }
   }, [transactionsResponse?.transactions]);
 
-  const totalSpentSat = allTransactions
-    .filter((tx) => tx.type === "outgoing" && tx.state === "settled")
-    .map((tx) => Math.floor((tx.amountMsat + tx.feesPaidMsat) / 1000))
-    .reduce((a, b) => a + b, 0);
+  // sum in msats and round up, so sub-sat payments are not counted as 0 sats
+  const totalSpentSat = convertMsatToSat(
+    allTransactions
+      .filter((tx) => tx.type === "outgoing" && tx.state === "settled")
+      .map((tx) => tx.amountMsat + tx.feesPaidMsat)
+      .reduce((a, b) => a + b, 0),
+    true
+  );
 
   const totalReceivedSat = allTransactions
     .filter((tx) => tx.type === "incoming")
