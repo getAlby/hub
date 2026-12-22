@@ -137,19 +137,26 @@ func TestMarkSettled_App_BudgetWarningFromFee(t *testing.T) {
 			err = svc.DB.Create(&dbTransaction).Error
 			require.NoError(t, err)
 
+			mockEventConsumer := tests.NewMockEventConsumer()
+			svc.EventPublisher.RegisterSubscriber(mockEventConsumer)
 			transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
 			_, err = transactionsService.markTransactionSettled(&dbTransaction, "test", 1000, false)
 			require.NoError(t, err)
 
-			// events are consumed async, so a missing warning cannot be asserted
-			// reliably from the consumed events - check the settled payment directly
-			budgetWarningEvent := transactionsService.checkBudgetUsage(app, &dbTransaction, svc.DB)
 			if !testCase.expectBudgetWarning {
-				assert.Nil(t, budgetWarningEvent)
+				// events are consumed async, so a missing warning cannot be asserted
+				// reliably from the consumed events - check the settled payment directly
+				assert.Nil(t, transactionsService.checkBudgetUsage(app, &dbTransaction, svc.DB))
 				return
 			}
-			require.NotNil(t, budgetWarningEvent)
-			assert.Equal(t, "nwc_budget_warning", budgetWarningEvent.Event)
+
+			consumedEvents := mockEventConsumer.WaitForConsumedEvents(2)
+			assert.Equal(t, 2, len(consumedEvents))
+			eventNames := []string{}
+			for _, consumedEvent := range consumedEvents {
+				eventNames = append(eventNames, consumedEvent.Event)
+			}
+			assert.Contains(t, eventNames, "nwc_budget_warning")
 		})
 	}
 }
