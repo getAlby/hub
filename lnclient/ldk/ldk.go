@@ -65,7 +65,13 @@ type LDKService struct {
 	lsps2OpeningFeeParamsMenu          []ldk_node.Lsps2OpeningFeeParams
 	shuttingDown                       bool
 	eventHandlingMutex                 sync.Mutex
+	holdInvoiceMutex                   sync.Mutex
+	// payment hashes of hold invoices with a claim in progress
+	settlingHoldInvoices map[string]struct{}
 }
+
+// how long to wait for LDK to confirm a hold invoice claim
+const settleHoldInvoiceTimeout = 30 * time.Second
 
 const resetRouterKey = "ResetRouter"
 const maxInvoiceExpiry = 24 * time.Hour
@@ -2630,6 +2636,21 @@ func (ls *LDKService) CancelHoldInvoice(ctx context.Context, paymentHash string)
 		return err
 	}
 
+	ls.holdInvoiceMutex.Lock()
+	defer ls.holdInvoiceMutex.Unlock()
+
+	_, isSettling := ls.settlingHoldInvoices[paymentHash]
+	if isSettling {
+		logger.Logger.WithField("payment_hash", paymentHash).Error("CancelHoldInvoice: settle is in progress")
+		return errors.New("hold invoice settle is in progress")
+	}
+
+	paymentDetails := ls.node.Payment(paymentHash)
+	if paymentDetails != nil && paymentDetails.Status == ldk_node.PaymentStatusSucceeded {
+		logger.Logger.WithField("payment_hash", paymentHash).Error("CancelHoldInvoice: payment was already claimed")
+		return errors.New("hold invoice was already settled")
+	}
+
 	err = ls.node.Bolt11Payment().FailForHash(paymentHash)
 	if err != nil {
 		logger.Logger.WithError(err).WithField("paymentHash", paymentHash).Error("CancelHoldInvoice failed")
@@ -2637,37 +2658,107 @@ func (ls *LDKService) CancelHoldInvoice(ctx context.Context, paymentHash string)
 	return err
 }
 
+// SettleHoldInvoice claims the payment and waits for the payment received event.
 func (ls *LDKService) SettleHoldInvoice(ctx context.Context, preimage string) error {
 	decodedPreimage, err := hex.DecodeString(preimage)
 	if err != nil {
-		logger.Logger.WithError(err).WithField("preimage", preimage).Error("Failed to decode preimage for SettleHoldInvoice")
+		logger.Logger.WithError(err).Error("Failed to decode preimage for SettleHoldInvoice")
 		return err
 	}
 	if len(decodedPreimage) != 32 {
 		return errors.New("preimage must be 32 bytes")
 	}
 
-	paymentHash256 := sha256.New()
-	paymentHash256.Write(decodedPreimage)
-	paymentHashBytes := paymentHash256.Sum(nil)
-	paymentHash := hex.EncodeToString(paymentHashBytes)
+	paymentHashBytes := sha256.Sum256(decodedPreimage)
+	paymentHash := hex.EncodeToString(paymentHashBytes[:])
+
+	// subscribe before claiming so the event cannot be missed
+	ldkEventSubscription := ls.ldkEventBroadcaster.Subscribe()
+	defer ls.ldkEventBroadcaster.CancelSubscription(ldkEventSubscription)
+
+	alreadyClaimed, err := ls.claimHoldInvoice(paymentHash, preimage)
+	if err != nil {
+		return err
+	}
+	if alreadyClaimed {
+		return nil
+	}
+	defer ls.finishSettlingHoldInvoice(paymentHash)
+
+	timeout := time.After(settleHoldInvoiceTimeout)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ls.ctx.Done():
+			return ls.ctx.Err()
+		case <-timeout:
+			logger.Logger.WithField("payment_hash", paymentHash).Error("SettleHoldInvoice: timed out waiting for payment to be claimed")
+			return errors.New("timed out waiting for hold invoice to be settled")
+		case event, ok := <-ldkEventSubscription:
+			if !ok {
+				return errors.New("LDK event subscription closed (node shutting down)")
+			}
+
+			paymentReceivedEvent, isPaymentReceivedEvent := (*event).(ldk_node.EventPaymentReceived)
+			if !isPaymentReceivedEvent || paymentReceivedEvent.PaymentHash != paymentHash {
+				continue
+			}
+
+			logger.Logger.WithField("payment_hash", paymentHash).Info("SettleHoldInvoice: payment claimed")
+			return nil
+		}
+	}
+}
+
+// claimHoldInvoice requests the claim and marks the invoice as settling.
+// It returns true if the payment was already claimed earlier.
+func (ls *LDKService) claimHoldInvoice(paymentHash string, preimage string) (bool, error) {
+	ls.holdInvoiceMutex.Lock()
+	defer ls.holdInvoiceMutex.Unlock()
+
+	_, isSettling := ls.settlingHoldInvoices[paymentHash]
+	if isSettling {
+		logger.Logger.WithField("payment_hash", paymentHash).Error("SettleHoldInvoice: settle is already in progress")
+		return false, errors.New("hold invoice settle is already in progress")
+	}
 
 	paymentDetails := ls.node.Payment(paymentHash)
 
 	if paymentDetails == nil {
 		logger.Logger.WithField("payment_hash", paymentHash).Error("SettleHoldInvoice: Could not find payment by derived hash")
-		return errors.New("payment not found for derived hash")
+		return false, errors.New("payment not found for derived hash")
+	}
+	if paymentDetails.Status == ldk_node.PaymentStatusSucceeded {
+		logger.Logger.WithField("payment_hash", paymentHash).Info("SettleHoldInvoice: payment was already claimed")
+		return true, nil
+	}
+	if paymentDetails.Status == ldk_node.PaymentStatusFailed {
+		logger.Logger.WithField("payment_hash", paymentHash).Error("SettleHoldInvoice: payment was already canceled")
+		return false, lnclient.NewHoldInvoiceCanceledError()
 	}
 	if paymentDetails.AmountMsat == nil {
 		logger.Logger.WithField("payment_hash", paymentHash).Error("SettleHoldInvoice: Payment has no amount_msat")
-		return errors.New("payment has no amount_msat")
+		return false, errors.New("payment has no amount_msat")
 	}
 
-	err = ls.node.Bolt11Payment().ClaimForHash(paymentHash, *paymentDetails.AmountMsat, preimage)
+	err := ls.node.Bolt11Payment().ClaimForHash(paymentHash, *paymentDetails.AmountMsat, preimage)
 	if err != nil {
-		logger.Logger.WithError(err).WithField("preimage", preimage).WithField("derived_payment_hash", paymentHash).Error("SettleHoldInvoice failed")
+		logger.Logger.WithError(err).WithField("payment_hash", paymentHash).Error("SettleHoldInvoice failed")
+		return false, err
 	}
-	return err
+
+	if ls.settlingHoldInvoices == nil {
+		ls.settlingHoldInvoices = map[string]struct{}{}
+	}
+	ls.settlingHoldInvoices[paymentHash] = struct{}{}
+	return false, nil
+}
+
+func (ls *LDKService) finishSettlingHoldInvoice(paymentHash string) {
+	ls.holdInvoiceMutex.Lock()
+	defer ls.holdInvoiceMutex.Unlock()
+	delete(ls.settlingHoldInvoices, paymentHash)
 }
 
 func GetVssNodeIdentifier(keys keys.Keys) (string, error) {
