@@ -10,6 +10,7 @@ import (
 
 	"github.com/getAlby/hub/lnclient"
 	"github.com/getAlby/hub/service"
+	"github.com/getAlby/hub/tests"
 	"github.com/getAlby/hub/tests/mocks"
 )
 
@@ -301,4 +302,48 @@ func TestGetUnusedOnchainAddress(t *testing.T) {
 	address, err := theAPI.GetUnusedOnchainAddress(context.TODO())
 	require.NoError(t, err)
 	require.Equal(t, "bcrt1qunused", address)
+}
+
+func TestGetInfoStartupError(t *testing.T) {
+	ctx := context.Background()
+	testSvc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer testSvc.Remove()
+
+	albyOAuthSvc := mocks.NewMockAlbyOAuthService(t)
+	albyOAuthSvc.On("IsConnected", mock.Anything).Return(false)
+	albyOAuthSvc.On("GetUserIdentifier").Return("", nil)
+
+	var lnClient lnclient.LNClient
+	svc := mocks.NewMockService(t)
+	svc.On("StartApp", "123").Return(service.ErrAppBusy)
+	svc.On("StopApp").Return(nil)
+	svc.On("GetStartupState").Return("")
+	svc.On("GetSwapsService").Return(nil)
+	svc.On("GetRelayStatuses").Return(nil)
+	svc.EXPECT().GetLNClient().RunAndReturn(func() lnclient.LNClient { return lnClient })
+
+	theAPI := &api{db: testSvc.DB, cfg: testSvc.Cfg, svc: svc, albyOAuthSvc: albyOAuthSvc}
+
+	// a start request is rejected because another start is in progress
+	theAPI.Start(&StartRequest{UnlockPassword: "123"})
+	info, err := theAPI.GetInfo(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.ErrAppBusy.Error(), info.StartupError)
+
+	// the other start succeeds
+	lnClient = testSvc.LNClient
+	info, err = theAPI.GetInfo(ctx)
+	require.NoError(t, err)
+	require.True(t, info.Running)
+	require.Empty(t, info.StartupError)
+	require.True(t, info.StartupErrorTime.IsZero())
+
+	// the stale error must not resurface after stopping
+	require.NoError(t, theAPI.Stop())
+	lnClient = nil
+	info, err = theAPI.GetInfo(ctx)
+	require.NoError(t, err)
+	require.False(t, info.Running)
+	require.Empty(t, info.StartupError)
 }
