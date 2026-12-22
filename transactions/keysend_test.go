@@ -2,12 +2,14 @@ package transactions
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -692,4 +694,39 @@ func TestSendKeysend_SelfPayment_ExistingInvoice(t *testing.T) {
 	require.Len(t, transactions, 1)
 	assert.Equal(t, constants.TRANSACTION_TYPE_INCOMING, transactions[0].Type)
 	assert.Equal(t, constants.TRANSACTION_STATE_PENDING, transactions[0].State)
+}
+
+func TestSendKeysend_Duplicate_SameHash(t *testing.T) {
+	states := []string{
+		constants.TRANSACTION_STATE_PENDING,
+		constants.TRANSACTION_STATE_SETTLED,
+		constants.TRANSACTION_STATE_FAILED,
+	}
+	for _, state := range states {
+		t.Run(state, func(t *testing.T) {
+			svc, err := tests.CreateTestService(t)
+			require.NoError(t, err)
+			defer svc.Remove()
+
+			customPreimage := "018465013e2337234a7e5530a21c4a8cf70d84231f4a8ff0b1e2cce3cb2bd03b"
+			preimageBytes, err := hex.DecodeString(customPreimage)
+			require.NoError(t, err)
+			paymentHash := sha256.Sum256(preimageBytes)
+
+			svc.DB.Create(&db.Transaction{
+				State:       state,
+				Type:        constants.TRANSACTION_TYPE_OUTGOING,
+				PaymentHash: hex.EncodeToString(paymentHash[:]),
+				AmountMsat:  1000,
+				UpdatedAt:   time.Now().Add(-time.Hour),
+			})
+
+			transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+			transaction, err := transactionsService.SendKeysend(uint64(1000), keysendDestination, nil, customPreimage, svc.LNClient, nil, nil)
+
+			assert.Error(t, err)
+			assert.Equal(t, "payment hash is already in use", err.Error())
+			assert.Nil(t, transaction)
+		})
+	}
 }

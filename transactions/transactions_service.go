@@ -56,6 +56,9 @@ const (
 	CustomKeyTlvType  = 696969
 )
 
+// how long to wait after a failed payment before the same invoice can be retried
+const failedPaymentRetryDelay = 10 * time.Second
+
 // Prevent races when checking the current balance and creating payment
 // transactions from concurrent goroutines.
 var balanceValidationLock = &sync.Mutex{}
@@ -387,6 +390,23 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 		balanceValidationLock.Lock()
 		defer balanceValidationLock.Unlock()
 		return svc.db.Transaction(func(tx *gorm.DB) error {
+			// a payment hash can only be used to pay a single invoice
+			var existingOtherTransaction db.Transaction
+			otherResult := tx.Limit(1).
+				Where("type = ? AND payment_hash = ? AND payment_request <> ?", constants.TRANSACTION_TYPE_OUTGOING, paymentRequest.PaymentHash, payReq).
+				Find(&existingOtherTransaction)
+			if otherResult.Error != nil {
+				return otherResult.Error
+			}
+			if otherResult.RowsAffected > 0 {
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_request": payReq,
+					"payment_hash":    paymentRequest.PaymentHash,
+				}).Debug("payment hash was already used by another payment")
+				return errors.New("payment hash is already in use")
+			}
+
+			// an invoice can only be paid once
 			var existingSettledTransaction db.Transaction
 			if tx.Limit(1).Find(&existingSettledTransaction, &db.Transaction{
 				Type:           constants.TRANSACTION_TYPE_OUTGOING,
@@ -400,6 +420,8 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 				}).Debug("this invoice has already been paid")
 				return errors.New("this invoice has already been paid")
 			}
+
+			// only one payment can be pending for an invoice at a time
 			if tx.Limit(1).Find(&existingSettledTransaction, &db.Transaction{
 				Type:           constants.TRANSACTION_TYPE_OUTGOING,
 				PaymentHash:    paymentRequest.PaymentHash,
@@ -411,6 +433,22 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 					"payment_hash":    paymentRequest.PaymentHash,
 				}).Debug("this invoice is already being paid")
 				return errors.New("there is already a payment pending for this invoice")
+			}
+
+			// give the previous attempt time to be fully processed before retrying
+			var recentlyFailedTransaction db.Transaction
+			recentlyFailedResult := tx.Limit(1).
+				Where("type = ? AND payment_hash = ? AND state = ? AND updated_at > ?", constants.TRANSACTION_TYPE_OUTGOING, paymentRequest.PaymentHash, constants.TRANSACTION_STATE_FAILED, time.Now().Add(-failedPaymentRetryDelay)).
+				Find(&recentlyFailedTransaction)
+			if recentlyFailedResult.Error != nil {
+				return recentlyFailedResult.Error
+			}
+			if recentlyFailedResult.RowsAffected > 0 {
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_request": payReq,
+					"payment_hash":    paymentRequest.PaymentHash,
+				}).Debug("this invoice was attempted too recently")
+				return errors.New("this payment failed recently, please try again in a few seconds")
 			}
 
 			err := svc.validateCanPay(tx, appId, paymentAmountMsat, paymentRequest.Description, selfPayment)
@@ -561,6 +599,21 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		balanceValidationLock.Lock()
 		defer balanceValidationLock.Unlock()
 		return svc.db.Transaction(func(tx *gorm.DB) error {
+			// a payment hash can only be used by a single outgoing payment
+			var existingOutgoingTransaction db.Transaction
+			existingResult := tx.Limit(1).
+				Where("type = ? AND payment_hash = ?", constants.TRANSACTION_TYPE_OUTGOING, paymentHash).
+				Find(&existingOutgoingTransaction)
+			if existingResult.Error != nil {
+				return existingResult.Error
+			}
+			if existingResult.RowsAffected > 0 {
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_hash": paymentHash,
+				}).Debug("payment hash was already used by another payment")
+				return errors.New("payment hash is already in use")
+			}
+
 			err := svc.validateCanPay(tx, appId, amountMsat, "", selfPayment)
 			if err != nil {
 				return err

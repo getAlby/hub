@@ -2,6 +2,7 @@ package transactions
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,7 @@ func TestSendPaymentSync_SelfPaymentDetection_WithoutIncomingTransaction(t *test
 		PaymentHash:    tests.MockPaymentHash,
 		Preimage:       &mockPreimage,
 		AmountMsat:     123000,
+		UpdatedAt:      time.Now().Add(-failedPaymentRetryDelay - time.Second),
 	})
 
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
