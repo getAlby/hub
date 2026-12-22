@@ -140,6 +140,10 @@ func (wrapper *LNDWrapper) SubscribeSingleInvoice(ctx context.Context, req *invo
 	return wrapper.invoicesClient.SubscribeSingleInvoice(ctx, req, options...)
 }
 
+func (wrapper *LNDWrapper) TrackPayment(ctx context.Context, req *routerrpc.TrackPaymentRequest, options ...grpc.CallOption) (routerrpc.Router_TrackPaymentV2Client, error) {
+	return wrapper.routerClient.TrackPaymentV2(ctx, req, options...)
+}
+
 func (wrapper *LNDWrapper) SubscribePayments(ctx context.Context, req *routerrpc.TrackPaymentsRequest, options ...grpc.CallOption) (routerrpc.Router_TrackPaymentsClient, error) {
 	return wrapper.routerClient.TrackPayments(ctx, req, options...)
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"sort"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	decodepay "github.com/nbd-wtf/ln-decodepay"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/getAlby/hub/config"
@@ -426,6 +428,11 @@ func (svc *LNDService) SendPaymentSync(payReq string, amountMsat *uint64) (*lncl
 		return nil, err
 	}
 
+	paymentHashBytes, err := hex.DecodeString(paymentRequest.PaymentHash)
+	if err != nil {
+		return nil, fmt.Errorf("decode payment hash: %w", err)
+	}
+
 	paymentAmountMsat := uint64(paymentRequest.MSatoshi)
 	if amountMsat != nil {
 		paymentAmountMsat = *amountMsat
@@ -447,7 +454,7 @@ func (svc *LNDService) SendPaymentSync(payReq string, amountMsat *uint64) (*lncl
 		return nil, err
 	}
 
-	resp, err := svc.getPaymentResult(payStream)
+	resp, err := svc.getPaymentResult(payStream, paymentHashBytes)
 	if err != nil {
 		logger.Logger.WithField("bolt11", payReq).WithError(err).Error("Couldn't get response from paystream")
 		return nil, err
@@ -535,7 +542,7 @@ func (svc *LNDService) SendKeysend(amountMsat uint64, destination string, custom
 		return nil, err
 	}
 
-	resp, err := svc.getPaymentResult(payStream)
+	resp, err := svc.getPaymentResult(payStream, paymentHashBytes)
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
 			"payment_hash": paymentHash,
@@ -571,7 +578,65 @@ func (svc *LNDService) SendKeysend(amountMsat uint64, destination string, custom
 	}, nil
 }
 
-func (svc *LNDService) getPaymentResult(stream routerrpc.Router_SendPaymentV2Client) (*lnrpc.Payment, error) {
+func (svc *LNDService) getPaymentResult(stream routerrpc.Router_SendPaymentV2Client, paymentHash []byte) (*lnrpc.Payment, error) {
+	trackPayment := func(ctx context.Context) (paymentUpdateStream, error) {
+		return svc.client.TrackPayment(ctx, &routerrpc.TrackPaymentRequest{
+			PaymentHash:       paymentHash,
+			NoInflightUpdates: true,
+		})
+	}
+	return receivePaymentResult(svc.ctx, stream, trackPayment, trackPaymentRetryDelay)
+}
+
+// receivePaymentResult returns the final state of a payment from its send
+// stream. LND keeps processing a payment when the stream is interrupted, so
+// once the payment has started and the connection to LND is lost, it waits
+// for the final state by tracking the payment instead of returning an error.
+func receivePaymentResult(ctx context.Context, stream paymentUpdateStream, trackPayment trackPaymentFunc, retryDelay time.Duration) (*lnrpc.Payment, error) {
+	paymentStarted := false
+	for {
+		payment, err := stream.Recv()
+		if err != nil {
+			if !paymentStarted || !isConnectionLostError(err) {
+				return nil, err
+			}
+			logger.Logger.WithError(err).Warn("Lost LND payment stream, waiting for the payment result")
+			return trackPaymentResult(ctx, trackPayment, retryDelay)
+		}
+		paymentStarted = true
+
+		if payment.Status != lnrpc.Payment_IN_FLIGHT {
+			return payment, nil
+		}
+	}
+}
+
+// trackPaymentResult tracks a payment until LND reports its final state,
+// reconnecting until the context is cancelled.
+func trackPaymentResult(ctx context.Context, trackPayment trackPaymentFunc, retryDelay time.Duration) (*lnrpc.Payment, error) {
+	for {
+		payment, err := receiveTrackedPaymentResult(ctx, trackPayment)
+		if err == nil {
+			return payment, nil
+		}
+		if status.Code(err) == codes.NotFound {
+			return nil, err
+		}
+		logger.Logger.WithError(err).Warn("Failed to track LND payment, retrying")
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(retryDelay):
+		}
+	}
+}
+
+func receiveTrackedPaymentResult(ctx context.Context, trackPayment trackPaymentFunc) (*lnrpc.Payment, error) {
+	stream, err := trackPayment(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for {
 		payment, err := stream.Recv()
 		if err != nil {
@@ -583,6 +648,21 @@ func (svc *LNDService) getPaymentResult(stream routerrpc.Router_SendPaymentV2Cli
 		}
 	}
 }
+
+// isConnectionLostError reports whether a stream error means the connection
+// to LND was lost, rather than LND rejecting or failing the request.
+func isConnectionLostError(err error) bool {
+	return errors.Is(err, io.EOF) || status.Code(err) == codes.Unavailable
+}
+
+// paymentUpdateStream is the part of LND's payment update streams used here.
+type paymentUpdateStream interface {
+	Recv() (*lnrpc.Payment, error)
+}
+
+type trackPaymentFunc func(ctx context.Context) (paymentUpdateStream, error)
+
+const trackPaymentRetryDelay = 5 * time.Second
 
 func (svc *LNDService) MakeInvoice(ctx context.Context, amountMsat int64, description string, descriptionHash string, expiry int64, throughNodePubkey *string) (transaction *lnclient.Transaction, err error) {
 	var descriptionHashBytes []byte
