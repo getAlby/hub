@@ -105,6 +105,62 @@ func TestMarkSettled_App_BudgetWarning(t *testing.T) {
 	assert.Contains(t, eventNames, "nwc_budget_warning")
 }
 
+func TestMarkSettled_App_BudgetWarningFromFee(t *testing.T) {
+	// 100 sat budget, so the warning is due when usage crosses 80 sats.
+	// Each case settles a 5 sat payment with a 1 sat fee.
+	testCases := []struct {
+		name                string
+		previousUsageMsat   uint64
+		expectBudgetWarning bool
+	}{
+		{name: "one sat below the threshold", previousUsageMsat: 73000, expectBudgetWarning: false},
+		{name: "fee reaches the threshold", previousUsageMsat: 74000, expectBudgetWarning: true},
+		{name: "fee crosses the threshold", previousUsageMsat: 79000, expectBudgetWarning: true},
+		{name: "already at the threshold", previousUsageMsat: 80000, expectBudgetWarning: false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			svc, err := tests.CreateTestService(t)
+			require.NoError(t, err)
+			defer svc.Remove()
+
+			app, _, err := tests.CreateApp(svc)
+			require.NoError(t, err)
+
+			err = svc.DB.Create(&db.AppPermission{AppId: app.ID, Scope: constants.PAY_INVOICE_SCOPE, MaxAmountSat: 100}).Error
+			require.NoError(t, err)
+
+			err = svc.DB.Create(&db.Transaction{AppId: &app.ID, State: constants.TRANSACTION_STATE_SETTLED, Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "previous", AmountMsat: testCase.previousUsageMsat}).Error
+			require.NoError(t, err)
+			dbTransaction := db.Transaction{AppId: &app.ID, State: constants.TRANSACTION_STATE_PENDING, Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: tests.MockLNClientTransaction.PaymentHash, AmountMsat: 5000}
+			err = svc.DB.Create(&dbTransaction).Error
+			require.NoError(t, err)
+
+			mockEventConsumer := tests.NewMockEventConsumer()
+			svc.EventPublisher.RegisterSubscriber(mockEventConsumer)
+			transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+			_, err = transactionsService.markTransactionSettled(&dbTransaction, "test", 1000, false)
+			require.NoError(t, err)
+
+			if !testCase.expectBudgetWarning {
+				// events are consumed async, so a missing warning cannot be asserted
+				// reliably from the consumed events - check the settled payment directly
+				assert.Nil(t, transactionsService.checkBudgetUsage(app, &dbTransaction, svc.DB))
+				return
+			}
+
+			consumedEvents := mockEventConsumer.WaitForConsumedEvents(2)
+			assert.Equal(t, 2, len(consumedEvents))
+			eventNames := []string{}
+			for _, consumedEvent := range consumedEvents {
+				eventNames = append(eventNames, consumedEvent.Event)
+			}
+			assert.Contains(t, eventNames, "nwc_budget_warning")
+		})
+	}
+}
+
 func TestSendPaymentSync_App_BudgetExceeded(t *testing.T) {
 	svc, err := tests.CreateTestService(t)
 	require.NoError(t, err)
