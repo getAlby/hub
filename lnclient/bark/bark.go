@@ -55,9 +55,6 @@ type Config struct {
 	ServerAddress string
 	// EsploraAddress is the Esplora server URL used for chain data.
 	EsploraAddress string
-	// ServerAccessToken is an optional access token required by some Ark
-	// servers (currently used to gate mainnet access ahead of a public launch).
-	ServerAccessToken string
 	// LogLevel is the logrus level (as an int string, e.g. "3" for Info) used
 	// for bark's own internal logs. Defaults to Info if empty/unparseable.
 	LogLevel string
@@ -145,10 +142,6 @@ func NewBarkService(ctx context.Context, eventPublisher events.EventPublisher, w
 	esploraAddress := config.EsploraAddress
 	if esploraAddress != "" {
 		cfg.EsploraAddress = &esploraAddress
-	}
-	if config.ServerAccessToken != "" {
-		token := config.ServerAccessToken
-		cfg.ServerAccessToken = &token
 	}
 
 	logger.Logger.WithField("workDir", workDir).Info("Opening Bark wallet")
@@ -985,10 +978,10 @@ func (bs *BarkService) executeCommandClaimLightningReceives() (*lnclient.CustomN
 }
 
 func (bs *BarkService) executeCommandRecoveryReport() (*lnclient.CustomNodeCommandResponse, error) {
-	// The report is produced by the seed-recovery scan bark runs during the
-	// wallet open that creates the wallet locally (e.g. when restoring from a
-	// recovery phrase on a new device). It is only available in the session
-	// that created the wallet; on subsequent starts no scan runs.
+	// The recovery scan starts during the wallet open that creates the wallet
+	// locally (e.g. when restoring from a recovery phrase on a new device).
+	// RecoveryStatus is a snapshot of what that open saw: later starts report
+	// in-progress while the recovery is unfinished and not-run otherwise.
 	switch status := bs.wallet.RecoveryStatus().(type) {
 	case bark.RecoveryStatusNotRun:
 		return &lnclient.CustomNodeCommandResponse{
@@ -1005,20 +998,45 @@ func (bs *BarkService) executeCommandRecoveryReport() (*lnclient.CustomNodeComma
 				"error":   status.Message,
 			},
 		}, nil
+	case bark.RecoveryStatusInProgress:
+		// The recovery was unfinished at wallet open and every sync resumes it,
+		// so the snapshot may be stale: read the live state instead.
+		pendingReport, err := bs.wallet.PendingRecovery()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get pending recovery: %w", err)
+		}
+		if pendingReport == nil {
+			// The resumed recovery has finished since the wallet was opened.
+			// Bark only logs its final report; it cannot be read back.
+			return &lnclient.CustomNodeCommandResponse{
+				Response: map[string]interface{}{
+					"status":  "completed",
+					"message": "The recovery scan was still in progress when the wallet started and has since finished. Its final report is only available in the logs.",
+				},
+			}, nil
+		}
+		response := makeRecoveryReportResponse("in-progress", *pendingReport)
+		response["message"] = "The recovery scan has not finished yet, so some funds may not have been recovered yet. It resumes on every sync."
+		return &lnclient.CustomNodeCommandResponse{Response: response}, nil
 	case bark.RecoveryStatusCompleted:
-		report := status.Report
 		return &lnclient.CustomNodeCommandResponse{
-			Response: map[string]interface{}{
-				"status":     "completed",
-				"isComplete": report.IsComplete,
-				"recovered":  report.Recovered,
-				"skipped":    report.Skipped,
-				"foreign":    report.Foreign,
-				"failed":     report.Failed,
-				"exited":     report.Exited,
-			},
+			Response: makeRecoveryReportResponse("completed", status.Report),
 		}, nil
 	default:
 		return nil, fmt.Errorf("unexpected recovery status: %T", status)
+	}
+}
+
+func makeRecoveryReportResponse(status string, report bark.RecoveryReport) map[string]interface{} {
+	return map[string]interface{}{
+		"status":     status,
+		"isComplete": report.IsComplete,
+		"recovered":  report.Recovered,
+		"skipped":    report.Skipped,
+		"foreign":    report.Foreign,
+		"failed":     report.Failed,
+		"exited":     report.Exited,
+		"notFound":   report.NotFound,
+		"abandoned":  report.Abandoned,
 	}
 }
