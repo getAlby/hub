@@ -207,6 +207,12 @@ func TestSelfHoldPaymentCanceledCannotBePaidAgain(t *testing.T) {
 	require.NoError(t, err)
 	wg.Wait()
 
+	// a failed payment cannot be retried immediately
+	err = svc.DB.Model(&db.Transaction{}).
+		Where("type = ? AND payment_hash = ?", constants.TRANSACTION_TYPE_OUTGOING, paymentHash).
+		UpdateColumn("updated_at", time.Now().Add(-failedPaymentRetryDelay-time.Second)).Error
+	require.NoError(t, err)
+
 	result, err := transactionsService.SendPaymentSync(transaction.PaymentRequest, nil, nil, svc.LNClient, nil, nil)
 	assert.ErrorIs(t, err, NewNotFoundError())
 	assert.Nil(t, result)
