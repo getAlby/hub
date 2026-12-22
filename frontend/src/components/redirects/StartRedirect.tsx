@@ -2,6 +2,7 @@ import React from "react";
 import { useLocation, useNavigate } from "react-router";
 import Loading from "src/components/Loading";
 import { useInfo } from "src/hooks/useInfo";
+import { isHttpMode } from "src/utils/isHttpMode";
 
 export function StartRedirect({ children }: React.PropsWithChildren) {
   const { data: info } = useInfo();
@@ -16,7 +17,19 @@ export function StartRedirect({ children }: React.PropsWithChildren) {
       return;
     }
     if (!info || (info.setupCompleted && !info.running)) {
-      if (info && !info.albyAccountConnected && info.albyUserIdentifier) {
+      // if the user has an Alby Account connected but an invalid token,
+      // they must re-authenticate before the hub can start, as the hub may
+      // use VSS which requires the Alby Account.
+      // In HTTP mode with the default OAuth client the user must be logged in
+      // first, which happens once they enter their password on the start screen.
+      // The desktop app and custom OAuth clients (e.g. Alby Cloud) do not
+      // require this, so the user is redirected right away.
+      if (
+        info &&
+        !info.albyAccountConnected &&
+        info.albyUserIdentifier &&
+        (!isHttpMode() || info.oauthRedirect || info.unlocked)
+      ) {
         navigate("/alby/auth");
       }
       return;
