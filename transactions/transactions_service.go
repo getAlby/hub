@@ -396,7 +396,10 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 				Where("type = ? AND payment_hash = ? AND payment_request <> ?", constants.TRANSACTION_TYPE_OUTGOING, paymentRequest.PaymentHash, payReq).
 				Find(&existingOtherTransaction)
 			if otherResult.Error != nil {
-				return otherResult.Error
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_hash": paymentRequest.PaymentHash,
+				}).WithError(otherResult.Error).Error("Failed to check for other payments with the same payment hash")
+				return errors.New("failed to check for existing payments")
 			}
 			if otherResult.RowsAffected > 0 {
 				logger.Logger.WithFields(logrus.Fields{
@@ -441,7 +444,10 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 				Where("type = ? AND payment_hash = ? AND state = ? AND updated_at > ?", constants.TRANSACTION_TYPE_OUTGOING, paymentRequest.PaymentHash, constants.TRANSACTION_STATE_FAILED, time.Now().Add(-failedPaymentRetryDelay)).
 				Find(&recentlyFailedTransaction)
 			if recentlyFailedResult.Error != nil {
-				return recentlyFailedResult.Error
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_hash": paymentRequest.PaymentHash,
+				}).WithError(recentlyFailedResult.Error).Error("Failed to check for recently failed payments")
+				return errors.New("failed to check for existing payments")
 			}
 			if recentlyFailedResult.RowsAffected > 0 {
 				logger.Logger.WithFields(logrus.Fields{
@@ -605,7 +611,10 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 				Where("type = ? AND payment_hash = ?", constants.TRANSACTION_TYPE_OUTGOING, paymentHash).
 				Find(&existingOutgoingTransaction)
 			if existingResult.Error != nil {
-				return existingResult.Error
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_hash": paymentHash,
+				}).WithError(existingResult.Error).Error("Failed to check for other payments with the same payment hash")
+				return errors.New("failed to check for existing payments")
 			}
 			if existingResult.RowsAffected > 0 {
 				logger.Logger.WithFields(logrus.Fields{
