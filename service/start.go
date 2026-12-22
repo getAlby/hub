@@ -444,12 +444,11 @@ func (svc *service) launchLNBackend(ctx context.Context, encryptionKey string) e
 		barkWorkdir := path.Join(env.Workdir, "bark")
 
 		lnClient, err = bark.NewBarkService(ctx, svc.eventPublisher, barkWorkdir, mnemonic, bark.Config{
-			Network:           svc.cfg.GetNetwork(),
-			ServerAddress:     env.BarkServer,
-			EsploraAddress:    env.BarkEsploraServer,
-			ServerAccessToken: env.BarkServerAccessToken,
-			LogLevel:          env.BarkLogLevel,
-			LogToFile:         env.LogToFile,
+			Network:        svc.cfg.GetNetwork(),
+			ServerAddress:  env.BarkServer,
+			EsploraAddress: env.BarkEsploraServer,
+			LogLevel:       env.BarkLogLevel,
+			LogToFile:      env.LogToFile,
 		})
 	case config.GreenlightBackendType:
 		lnClient, err = greenlight.Launch(ctx, svc.cfg, svc.eventPublisher, encryptionKey)

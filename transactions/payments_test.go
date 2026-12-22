@@ -167,22 +167,98 @@ func TestSendPaymentSync_Duplicate_Pending(t *testing.T) {
 	assert.Nil(t, transaction)
 }
 
-func TestSendPaymentSync_Duplicate_Failed(t *testing.T) {
+func TestSendPaymentSync_FailedPaymentCanBeRetriedAfterDelay(t *testing.T) {
 	svc, err := tests.CreateTestService(t)
 	require.NoError(t, err)
 	defer svc.Remove()
 
 	svc.DB.Create(&db.Transaction{
-		State:       constants.TRANSACTION_STATE_FAILED,
-		Type:        constants.TRANSACTION_TYPE_OUTGOING,
-		PaymentHash: tests.MockLNClientTransaction.PaymentHash,
-		AmountMsat:  123000,
+		State:          constants.TRANSACTION_STATE_FAILED,
+		Type:           constants.TRANSACTION_TYPE_OUTGOING,
+		PaymentHash:    tests.MockLNClientTransaction.PaymentHash,
+		PaymentRequest: tests.MockLNClientTransaction.Invoice,
+		AmountMsat:     123000,
+		UpdatedAt:      time.Now().Add(-failedPaymentRetryDelay - time.Second),
 	})
 
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
 	_, err = transactionsService.SendPaymentSync(tests.MockLNClientTransaction.Invoice, nil, nil, svc.LNClient, nil, nil)
 
 	assert.NoError(t, err)
+}
+
+func TestSendPaymentSync_FailedPaymentCannotBeRetriedImmediately(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	svc.DB.Create(&db.Transaction{
+		State:          constants.TRANSACTION_STATE_FAILED,
+		Type:           constants.TRANSACTION_TYPE_OUTGOING,
+		PaymentHash:    tests.MockLNClientTransaction.PaymentHash,
+		PaymentRequest: tests.MockLNClientTransaction.Invoice,
+		AmountMsat:     123000,
+	})
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendPaymentSync(tests.MockLNClientTransaction.Invoice, nil, nil, svc.LNClient, nil, nil)
+
+	assert.Error(t, err)
+	assert.Equal(t, "this payment failed recently, please try again in a few seconds", err.Error())
+	assert.Nil(t, transaction)
+}
+
+func TestSendPaymentSync_Duplicate_SameHashDifferentInvoice(t *testing.T) {
+	states := []string{
+		constants.TRANSACTION_STATE_PENDING,
+		constants.TRANSACTION_STATE_SETTLED,
+		constants.TRANSACTION_STATE_FAILED,
+	}
+	for _, state := range states {
+		t.Run(state, func(t *testing.T) {
+			svc, err := tests.CreateTestService(t)
+			require.NoError(t, err)
+			defer svc.Remove()
+
+			svc.DB.Create(&db.Transaction{
+				State:          state,
+				Type:           constants.TRANSACTION_TYPE_OUTGOING,
+				PaymentHash:    tests.MockLNClientTransaction.PaymentHash,
+				PaymentRequest: "lnbcrt1another-invoice-with-the-same-hash",
+				AmountMsat:     1000,
+				UpdatedAt:      time.Now().Add(-failedPaymentRetryDelay - time.Second),
+			})
+
+			transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+			transaction, err := transactionsService.SendPaymentSync(tests.MockLNClientTransaction.Invoice, nil, nil, svc.LNClient, nil, nil)
+
+			assert.Error(t, err)
+			assert.Equal(t, "payment hash is already in use", err.Error())
+			assert.Nil(t, transaction)
+		})
+	}
+}
+
+func TestSendPaymentSync_Duplicate_SameHashKeysend(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	// an earlier keysend payment (no payment request) with the same payment hash
+	svc.DB.Create(&db.Transaction{
+		State:       constants.TRANSACTION_STATE_FAILED,
+		Type:        constants.TRANSACTION_TYPE_OUTGOING,
+		PaymentHash: tests.MockLNClientTransaction.PaymentHash,
+		AmountMsat:  1000,
+		UpdatedAt:   time.Now().Add(-failedPaymentRetryDelay - time.Second),
+	})
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendPaymentSync(tests.MockLNClientTransaction.Invoice, nil, nil, svc.LNClient, nil, nil)
+
+	assert.Error(t, err)
+	assert.Equal(t, "payment hash is already in use", err.Error())
+	assert.Nil(t, transaction)
 }
 
 func TestMarkSettled_Sent(t *testing.T) {

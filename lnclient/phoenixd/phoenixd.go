@@ -28,6 +28,20 @@ var errNotFound = errors.New("phoenixd: payment not found")
 // huge values overflow time.Duration when the expiry date is calculated.
 const maxInvoiceExpiry = 365 * 24 * 60 * 60
 
+// These are variables so that tests can shorten them.
+var (
+	// payInvoiceTimeout is the HTTP timeout for /payinvoice. phoenixd only
+	// responds once the payment has succeeded or failed, so hitting this
+	// timeout does not mean the payment failed.
+	payInvoiceTimeout = 90 * time.Second
+	// outgoingPaymentPollInterval is how often the payment status is polled
+	// when the /payinvoice response did not tell us the outcome.
+	outgoingPaymentPollInterval = 5 * time.Second
+	// outgoingPaymentNotFoundTimeout is how long to wait for phoenixd to know
+	// about a payment before assuming the /payinvoice request never reached it.
+	outgoingPaymentNotFoundTimeout = 2 * time.Minute
+)
+
 type InvoiceResponse struct {
 	PaymentHash string `json:"paymentHash"`
 	Preimage    string `json:"preimage"`
@@ -52,11 +66,15 @@ type OutgoingPaymentResponse struct {
 	CreatedAt   int64  `json:"createdAt"`
 }
 
+// PayResponse is the body returned by /payinvoice. On failure phoenixd still
+// returns HTTP 200, with a "payment_failed" body that has a reason and no
+// preimage.
 type PayResponse struct {
 	PaymentHash     string `json:"paymentHash"`
 	PaymentId       string `json:"paymentId"`
 	PaymentPreimage string `json:"paymentPreimage"`
 	RoutingFeeSat   int64  `json:"routingFeeSat"`
+	Reason          string `json:"reason"`
 }
 
 type MakeInvoiceResponse struct {
@@ -202,10 +220,12 @@ func (svc *PhoenixService) MakeInvoice(ctx context.Context, amountMsat int64, de
 	amountSat := strconv.FormatInt(amountMsat/1000, 10)
 	form.Add("amountSat", amountSat)
 	form.Add("expirySeconds", strconv.FormatInt(expiry, 10))
-	if description != "" {
-		form.Add("description", description)
-	} else if descriptionHash != "" {
+	// phoenixd accepts only one of the two. The hash must win: LNURL-pay clients
+	// may send the metadata as description along with its hash.
+	if descriptionHash != "" {
 		form.Add("descriptionHash", descriptionHash)
+	} else if description != "" {
+		form.Add("description", description)
 	} else {
 		form.Add("description", "invoice")
 	}
@@ -302,7 +322,8 @@ func (svc *PhoenixService) lookupIncomingPayment(ctx context.Context, paymentHas
 	if err != nil {
 		return nil, fmt.Errorf("read phoenixd incoming payment response: %w", err)
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	// phoenixd answers 204 No Content when it has no payment for this hash
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
 		return nil, errNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -320,6 +341,17 @@ func (svc *PhoenixService) lookupIncomingPayment(ctx context.Context, paymentHas
 // lookupOutgoingPayment fetches an outgoing payment from Phoenixd using the
 // /payments/outgoingbyhash/{paymentHash} endpoint.
 func (svc *PhoenixService) lookupOutgoingPayment(ctx context.Context, paymentHash string) (*lnclient.Transaction, error) {
+	paymentRes, err := svc.fetchOutgoingPayment(ctx, paymentHash)
+	if err != nil {
+		return nil, err
+	}
+
+	return outgoingPaymentToTransaction(paymentRes)
+}
+
+// fetchOutgoingPayment returns the outgoing payment phoenixd has for the given
+// payment hash, or errNotFound if it has none.
+func (svc *PhoenixService) fetchOutgoingPayment(ctx context.Context, paymentHash string) (*OutgoingPaymentResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, svc.Address+"/payments/outgoingbyhash/"+paymentHash, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create phoenixd outgoing payment request: %w", err)
@@ -336,6 +368,10 @@ func (svc *PhoenixService) lookupOutgoingPayment(ctx context.Context, paymentHas
 	if err != nil {
 		return nil, fmt.Errorf("read phoenixd outgoing payment response: %w", err)
 	}
+	// phoenixd answers 204 No Content when it has no payment for this hash
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
+		return nil, errNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("phoenixd outgoing payment lookup returned non-success code: %d %s", resp.StatusCode, string(body))
 	}
@@ -345,13 +381,17 @@ func (svc *PhoenixService) lookupOutgoingPayment(ctx context.Context, paymentHas
 		return nil, fmt.Errorf("decode phoenixd outgoing payment response: %w", err)
 	}
 
-	return outgoingPaymentToTransaction(&paymentRes)
+	return &paymentRes, nil
 }
 
 func (svc *PhoenixService) SendPaymentSync(payReq string, amountMsat *uint64) (*lnclient.PayInvoiceResponse, error) {
 	// TODO: support 0-amount invoices
 	if amountMsat != nil {
 		return nil, errors.New("0-amount invoices not supported")
+	}
+	paymentRequest, err := decodepay.Decodepay(payReq)
+	if err != nil {
+		return nil, fmt.Errorf("decode invoice: %w", err)
 	}
 	form := url.Values{}
 	form.Add("invoice", payReq)
@@ -361,16 +401,26 @@ func (svc *PhoenixService) SendPaymentSync(payReq string, amountMsat *uint64) (*
 	}
 	req.Header.Add("Authorization", "Basic "+svc.Authorization)
 	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := &http.Client{Timeout: payInvoiceTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		// The request may have reached phoenixd, which keeps paying even if we
+		// stop waiting for the response (e.g. on a timeout while the recipient
+		// holds the HTLC). The outcome is unknown, so keep the payment pending
+		// until phoenixd reports that it succeeded or failed.
+		logger.Logger.WithFields(logrus.Fields{
+			"payment_hash": paymentRequest.PaymentHash,
+		}).WithError(err).Warn("phoenixd /payinvoice request did not complete, waiting for the payment result")
+		return svc.waitForOutgoingPayment(svc.ctx, paymentRequest.PaymentHash)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		logger.Logger.WithFields(logrus.Fields{
+			"payment_hash": paymentRequest.PaymentHash,
+		}).WithError(err).Warn("failed to read phoenixd /payinvoice response, waiting for the payment result")
+		return svc.waitForOutgoingPayment(svc.ctx, paymentRequest.PaymentHash)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("phoenixd /payinvoice returned non-success status: %d %s", resp.StatusCode, string(body))
@@ -381,10 +431,49 @@ func (svc *PhoenixService) SendPaymentSync(payReq string, amountMsat *uint64) (*
 		return nil, err
 	}
 
+	if payRes.PaymentPreimage == "" {
+		return nil, fmt.Errorf("phoenixd payment failed: %s", payRes.Reason)
+	}
+
 	return &lnclient.PayInvoiceResponse{
 		Preimage: payRes.PaymentPreimage,
 		FeeMsat:  uint64(payRes.RoutingFeeSat) * 1000,
 	}, nil
+}
+
+// waitForOutgoingPayment polls phoenixd until the outgoing payment with the
+// given payment hash has succeeded or failed, like the other backends that
+// only return from SendPaymentSync once the payment result is known.
+func (svc *PhoenixService) waitForOutgoingPayment(ctx context.Context, paymentHash string) (*lnclient.PayInvoiceResponse, error) {
+	waitStart := time.Now()
+	for {
+		payment, err := svc.fetchOutgoingPayment(ctx, paymentHash)
+		if err != nil {
+			if errors.Is(err, errNotFound) {
+				if time.Since(waitStart) > outgoingPaymentNotFoundTimeout {
+					return nil, errors.New("phoenixd has no record of the payment")
+				}
+			} else {
+				logger.Logger.WithFields(logrus.Fields{
+					"payment_hash": paymentHash,
+				}).WithError(err).Warn("failed to look up phoenixd outgoing payment, retrying")
+			}
+		} else if payment.IsPaid {
+			// "fees" on outgoing payments is in millisats
+			return &lnclient.PayInvoiceResponse{
+				Preimage: payment.Preimage,
+				FeeMsat:  uint64(payment.Fees),
+			}, nil
+		} else if payment.CompletedAt != 0 {
+			return nil, errors.New("phoenixd payment failed")
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(outgoingPaymentPollInterval):
+		}
+	}
 }
 
 func (svc *PhoenixService) SendKeysend(amountMsat uint64, destination string, custom_records []lnclient.TLVRecord, preimage string) (*lnclient.PayKeysendResponse, error) {
@@ -547,7 +636,8 @@ func phoenixInvoiceToTransaction(invoiceRes *InvoiceResponse) (*lnclient.Transac
 // to an lnclient.Transaction.
 func outgoingPaymentToTransaction(payment *OutgoingPaymentResponse) (*lnclient.Transaction, error) {
 	var settledAt *int64
-	if payment.CompletedAt != 0 {
+	// completedAt is also set when the payment failed
+	if payment.IsPaid && payment.CompletedAt != 0 {
 		settledAtUnix := time.UnixMilli(payment.CompletedAt).Unix()
 		settledAt = &settledAtUnix
 	}
