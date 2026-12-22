@@ -616,24 +616,29 @@ func receivePaymentResult(ctx context.Context, stream paymentUpdateStream, track
 func trackPaymentResult(ctx context.Context, trackPayment trackPaymentFunc, retryDelay time.Duration) (*lnrpc.Payment, error) {
 	for {
 		payment, err := receiveTrackedPaymentResult(ctx, trackPayment)
-		if err == nil {
-			return payment, nil
-		}
-		if status.Code(err) == codes.NotFound {
-			return nil, err
-		}
-		logger.Logger.WithError(err).Warn("Failed to track LND payment, retrying")
+		if err != nil {
+			if isPermanentTrackingError(err) {
+				return nil, err
+			}
+			logger.Logger.WithError(err).Warn("Failed to track LND payment, retrying")
 
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(retryDelay):
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(retryDelay):
+			}
+			continue
 		}
+		return payment, nil
 	}
 }
 
 func receiveTrackedPaymentResult(ctx context.Context, trackPayment trackPaymentFunc) (*lnrpc.Payment, error) {
-	stream, err := trackPayment(ctx)
+	// release the stream when this attempt finishes
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stream, err := trackPayment(streamCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -646,6 +651,18 @@ func receiveTrackedPaymentResult(ctx context.Context, trackPayment trackPaymentF
 		if payment.Status != lnrpc.Payment_IN_FLIGHT {
 			return payment, nil
 		}
+	}
+}
+
+// isPermanentTrackingError reports whether tracking a payment failed in a way
+// that retrying cannot fix. Other errors are retried: LND also returns
+// errors without a specific code while it is starting up.
+func isPermanentTrackingError(err error) bool {
+	switch status.Code(err) {
+	case codes.NotFound, codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.Unimplemented:
+		return true
+	default:
+		return false
 	}
 }
 

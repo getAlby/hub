@@ -132,6 +132,70 @@ func TestReceivePaymentResult_TrackedPaymentNotFound(t *testing.T) {
 	assert.Equal(t, 1, tracker.calls)
 }
 
+func TestReceivePaymentResult_PermanentTrackingError(t *testing.T) {
+	permanentCodes := []codes.Code{codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.Unimplemented}
+	for _, code := range permanentCodes {
+		t.Run(code.String(), func(t *testing.T) {
+			permanentErr := status.Error(code, "tracking not possible")
+			stream := &fakePaymentStream{updates: []paymentUpdate{
+				{payment: &lnrpc.Payment{Status: lnrpc.Payment_IN_FLIGHT}},
+				{err: errConnectionLost},
+			}}
+			tracker := &fakePaymentTracker{streams: []trackedStream{
+				{err: permanentErr},
+			}}
+
+			payment, err := receivePaymentResult(context.Background(), stream, tracker.trackPayment, time.Millisecond)
+
+			assert.ErrorIs(t, err, permanentErr)
+			assert.Nil(t, payment)
+			assert.Equal(t, 1, tracker.calls)
+		})
+	}
+}
+
+func TestReceivePaymentResult_RetriesUnknownTrackingError(t *testing.T) {
+	// LND returns errors without a specific code while it is starting up
+	startingErr := status.Error(codes.Unknown, "the RPC server is in the process of starting up")
+	stream := &fakePaymentStream{updates: []paymentUpdate{
+		{payment: &lnrpc.Payment{Status: lnrpc.Payment_IN_FLIGHT}},
+		{err: errConnectionLost},
+	}}
+	tracker := &fakePaymentTracker{streams: []trackedStream{
+		{err: startingErr},
+		{stream: &fakePaymentStream{updates: []paymentUpdate{
+			{payment: &lnrpc.Payment{Status: lnrpc.Payment_SUCCEEDED}},
+		}}},
+	}}
+
+	payment, err := receivePaymentResult(context.Background(), stream, tracker.trackPayment, time.Millisecond)
+
+	require.NoError(t, err)
+	assert.Equal(t, lnrpc.Payment_SUCCEEDED, payment.Status)
+	assert.Equal(t, 2, tracker.calls)
+}
+
+func TestReceivePaymentResult_ReleasesTrackingStreams(t *testing.T) {
+	stream := &fakePaymentStream{updates: []paymentUpdate{
+		{payment: &lnrpc.Payment{Status: lnrpc.Payment_IN_FLIGHT}},
+		{err: errConnectionLost},
+	}}
+	tracker := &fakePaymentTracker{streams: []trackedStream{
+		{stream: &fakePaymentStream{updates: []paymentUpdate{{err: errConnectionLost}}}},
+		{stream: &fakePaymentStream{updates: []paymentUpdate{
+			{payment: &lnrpc.Payment{Status: lnrpc.Payment_SUCCEEDED}},
+		}}},
+	}}
+
+	_, err := receivePaymentResult(context.Background(), stream, tracker.trackPayment, time.Millisecond)
+
+	require.NoError(t, err)
+	require.Len(t, tracker.contexts, 2)
+	for _, streamCtx := range tracker.contexts {
+		assert.ErrorIs(t, streamCtx.Err(), context.Canceled)
+	}
+}
+
 func TestReceivePaymentResult_StopsTrackingWhenContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stream := &fakePaymentStream{updates: []paymentUpdate{
@@ -175,12 +239,14 @@ type trackedStream struct {
 
 type fakePaymentTracker struct {
 	streams   []trackedStream
+	contexts  []context.Context
 	calls     int
 	afterCall func()
 }
 
 func (t *fakePaymentTracker) trackPayment(ctx context.Context) (paymentUpdateStream, error) {
 	t.calls++
+	t.contexts = append(t.contexts, ctx)
 	if t.afterCall != nil {
 		defer t.afterCall()
 	}
