@@ -1,5 +1,5 @@
 import React from "react";
-import { useLocation } from "react-router";
+import { Navigate, useLocation } from "react-router";
 import AuthCodeForm from "src/components/AuthCodeForm";
 
 import Loading from "src/components/Loading";
@@ -35,6 +35,14 @@ export default function AlbyAuthRedirect() {
       window.location.href = url;
     }
   }, [info, url]);
+
+  // once the hub is running, the user must be logged in before they can
+  // connect their Alby Account by entering an authorization code.
+  // This does not apply when using a custom OAuth client (e.g. Alby Cloud),
+  // where the user is redirected to getalby.com instead.
+  if (info?.running && !info.unlocked && !info.oauthRedirect) {
+    return <Navigate to="/unlock" replace />;
+  }
 
   return !info || info.oauthRedirect || !url ? (
     <>

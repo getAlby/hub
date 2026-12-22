@@ -210,7 +210,16 @@ func (httpSvc *HttpService) RegisterSharedRoutes(e *echo.Echo) {
 	fullAccessApiGroup.DELETE("/autoswap", httpSvc.disableAutoSwapOutHandler)
 	fullAccessApiGroup.POST("/node/alias", httpSvc.setNodeAliasHandler)
 
-	httpSvc.albyHttpSvc.RegisterSharedRoutes(readOnlyApiGroup, fullAccessApiGroup, e, setupMiddlewares)
+	albyCallbackMiddlewares := setupMiddlewares
+	if httpSvc.cfg.GetEnv().IsDefaultClientId() {
+		// with the default OAuth client the user enters the authorization code
+		// in the frontend, so the callback request needs a token to prevent
+		// use by anyone who can reach the hub's API without logging in
+		// first. For Alby Cloud this isn't needed as there is another layer
+		// of defence through the getalby.com login.
+		albyCallbackMiddlewares = append(slices.Clone(setupMiddlewares), httpSvc.requireFullAccessAfterSetup(echojwt.WithConfig(jwtConfig)))
+	}
+	httpSvc.albyHttpSvc.RegisterSharedRoutes(readOnlyApiGroup, fullAccessApiGroup, e, albyCallbackMiddlewares)
 }
 
 func (httpSvc *HttpService) infoHandler(c echo.Context) error {
@@ -395,6 +404,29 @@ func (httpSvc *HttpService) unlockHandler(c echo.Context) error {
 	return c.JSON(http.StatusOK, &authTokenResponse{
 		Token: token,
 	})
+}
+
+// requireFullAccessAfterSetup requires a full access token once setup is
+// completed. Before setup is completed, an optional setup code can be used
+// to prevent access (see requireSetupCode).
+func (httpSvc *HttpService) requireFullAccessAfterSetup(jwtMiddleware echo.MiddlewareFunc) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		fullAccessNext := jwtMiddleware(httpSvc.requireFullAccess(next))
+		return func(c echo.Context) error {
+			setupCompleted, err := httpSvc.cfg.SetupCompleted()
+			if err != nil {
+				logger.Logger.WithError(err).Error("Failed to check if setup is completed")
+				return c.JSON(http.StatusInternalServerError, ErrorResponse{
+					Message: "Failed to check if setup is completed",
+				})
+			}
+			if !setupCompleted {
+				return next(c)
+			}
+
+			return fullAccessNext(c)
+		}
+	}
 }
 
 func (httpSvc *HttpService) requireFullAccess(next echo.HandlerFunc) echo.HandlerFunc {
