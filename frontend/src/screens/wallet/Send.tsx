@@ -33,7 +33,13 @@ export default function Send() {
         const paymentRequest = bip21.lightning
           .replace(/^lightning:/i, "")
           .trim();
-        if (/^(lno1|lni1)/i.test(paymentRequest)) {
+        if (/^lni1/i.test(paymentRequest)) {
+          toast.error("BOLT-12 invoices (lni1) are not supported", {
+            description: "Use the BOLT-12 offer (lno1) instead.",
+          });
+          return;
+        }
+        if (/^lno1/i.test(paymentRequest)) {
           navigate(`/wallet/send/offer`, {
             state: { args: { offer: paymentRequest } },
           });
@@ -115,7 +121,13 @@ export default function Send() {
       }
 
       const paymentRequest = recipient.replace(/^lightning:/i, "").trim();
-      if (/^(lno1|lni1)/i.test(paymentRequest)) {
+      if (/^lni1/i.test(paymentRequest)) {
+        toast.error("BOLT-12 invoices (lni1) are not supported", {
+          description: "Use the BOLT-12 offer (lno1) instead.",
+        });
+        return;
+      }
+      if (/^lno1/i.test(paymentRequest)) {
         navigate(`/wallet/send/offer`, {
           state: {
             args: { offer: paymentRequest },
