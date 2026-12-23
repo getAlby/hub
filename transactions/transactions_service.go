@@ -1119,6 +1119,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				Boostagram:      datatypes.JSON(boostagramBytes),
 				AppId:           appId,
 			}
+			setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 			if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 				logger.Logger.WithFields(logrus.Fields{
 					"payment_hash": lnClientTransaction.PaymentHash,
@@ -1139,6 +1140,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to mark transaction as settled")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 
 	case "nwc_lnclient_hold_invoice_accepted":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
@@ -1222,6 +1224,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 						expiresAtValue := time.Unix(*lnClientTransaction.ExpiresAt, 0)
 						dbTransaction.ExpiresAt = &expiresAtValue
 					}
+					setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 
 					if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 						logger.Logger.WithFields(logrus.Fields{
@@ -1238,6 +1241,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to update transaction")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 	case "nwc_lnclient_payment_failed":
 		paymentFailedAsyncProperties, ok := event.Properties.(*lnclient.PaymentFailedEventProperties)
 		if !ok {
@@ -1883,6 +1887,10 @@ func (svc *transactionsService) createSettledTransactionFromNotification(dbTrans
 		}
 
 		settledAt := time.Now()
+		if dbTransaction.SettledAt != nil {
+			// the node reported when the payment really settled (history import)
+			settledAt = *dbTransaction.SettledAt
+		}
 		dbTransaction.State = constants.TRANSACTION_STATE_SETTLED
 		dbTransaction.Preimage = &preimage
 		dbTransaction.FeeMsat = feeMsat
@@ -2124,4 +2132,53 @@ func (svc *transactionsService) remapRequestedPaymentHash(lnClientTransaction *l
 	if result.Error != nil {
 		logger.Logger.WithError(result.Error).Error("Failed to remap keysend payment hash")
 	}
+}
+
+// setNodeTransactionTimes copies the node's own timestamps onto a transaction
+// that is imported from a node notification, so payments made before this hub
+// database existed (for example after restoring a node from its seed) keep
+// their real dates instead of the import time. Nodes that do not report a
+// time leave the fields unset, and the database uses the current time.
+func setNodeTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
+	if lnClientTransaction.CreatedAt > 0 {
+		dbTransaction.CreatedAt = time.Unix(lnClientTransaction.CreatedAt, 0)
+	}
+	if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+		settledAt := time.Unix(*lnClientTransaction.SettledAt, 0)
+		dbTransaction.SettledAt = &settledAt
+	}
+}
+
+// correctImportedTransactionTimes fixes the dates of a settled transaction
+// that was imported with the import time instead of the node's time. A
+// transaction recorded by this hub is always created before (or when) the
+// node records the payment, so a stored created_at later than the node's
+// created_at means the row was imported afterwards. Only such rows change.
+func (svc *transactionsService) correctImportedTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
+	if dbTransaction.ID == 0 || lnClientTransaction.CreatedAt <= 0 {
+		return
+	}
+	var current db.Transaction
+	result := svc.db.Limit(1).Find(&current, dbTransaction.ID)
+	if result.Error != nil || result.RowsAffected == 0 || current.State != constants.TRANSACTION_STATE_SETTLED {
+		return
+	}
+	nodeCreatedAt := time.Unix(lnClientTransaction.CreatedAt, 0)
+	if !current.CreatedAt.After(nodeCreatedAt) {
+		return
+	}
+	updates := map[string]interface{}{
+		"created_at": nodeCreatedAt,
+	}
+	if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+		updates["settled_at"] = time.Unix(*lnClientTransaction.SettledAt, 0)
+	}
+	if err := svc.db.Model(&db.Transaction{}).Where("id = ?", current.ID).UpdateColumns(updates).Error; err != nil {
+		logger.Logger.WithField("payment_hash", current.PaymentHash).WithError(err).Error("Failed to correct imported transaction times")
+		return
+	}
+	logger.Logger.WithFields(logrus.Fields{
+		"payment_hash": current.PaymentHash,
+		"type":         current.Type,
+	}).Info("Corrected imported transaction times")
 }

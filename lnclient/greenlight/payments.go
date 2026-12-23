@@ -388,6 +388,13 @@ func (g *GreenlightService) publishPaymentSent(tp *trackedPayment, p *clngrpc.Li
 	if tp.RequestedPaymentHash != "" {
 		tx.Metadata[lnclient.MetadataRequestedPaymentHash] = tp.RequestedPaymentHash
 	}
+	// carry the node's own timestamps so a payment imported later (for
+	// example after restoring the node from its seed) keeps its real date
+	tx.CreatedAt = i64(p.CreatedAt)
+	if p.CompletedAt != nil {
+		settledAt := i64(*p.CompletedAt)
+		tx.SettledAt = &settledAt
+	}
 	logger.Logger.WithFields(logrus.Fields{"payment_hash": tx.PaymentHash}).Info("greenlight: reconciled payment as sent")
 	g.publish(&events.Event{Event: "nwc_lnclient_payment_sent", Properties: tx})
 }
@@ -432,11 +439,12 @@ func (g *GreenlightService) runReconciler(ctx context.Context) {
 	}
 }
 
-// startupReconcile publishes sent events for completed node payments of
-// the last 7 days (idempotent in the hub: already-settled payments are a
+// startupReconcile publishes sent events for all completed node payments
+// (idempotent in the hub: already-settled payments are a
 // no-op) and failed events for recent fully-failed ones (the hub only acts
 // on its pending transactions). Pending pays are tracked until final.
 func (g *GreenlightService) startupReconcile(ctx context.Context) {
+	g.replayPaidInvoices(ctx)
 	resp, err := g.client.ListPays(ctx, &clngrpc.ListpaysRequest{})
 	if err != nil {
 		logger.Logger.WithError(err).Warn("greenlight: startup payment reconciliation failed (will rely on polling)")
@@ -444,9 +452,6 @@ func (g *GreenlightService) startupReconcile(ctx context.Context) {
 	}
 	byHash := map[string][]*clngrpc.ListpaysPays{}
 	for _, p := range resp.Pays {
-		if time.Since(time.Unix(int64(p.CreatedAt), 0)) > 7*24*time.Hour {
-			continue
-		}
 		h := hex.EncodeToString(p.PaymentHash)
 		byHash[h] = append(byHash[h], p)
 	}

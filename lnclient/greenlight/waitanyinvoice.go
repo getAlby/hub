@@ -329,3 +329,40 @@ func (g *GreenlightService) waitKeysendFromStream(ctx context.Context, hash stri
 		}
 	}
 }
+
+// replayPaidInvoices publishes nwc_lnclient_payment_received for every paid
+// invoice on the node. On a fresh hub database (for example after restoring
+// the node from its seed) this imports the received payments together with
+// their real dates; for payments the hub already knows it lets the hub
+// correct dates that were imported with the restore time. The hub handles
+// payment_received idempotently by payment hash.
+func (g *GreenlightService) replayPaidInvoices(ctx context.Context) {
+	resp, err := g.client.ListInvoices(ctx, &clngrpc.ListinvoicesRequest{})
+	if err != nil {
+		logger.Logger.WithError(err).Warn("greenlight: startup invoice history replay failed")
+		return
+	}
+	for _, inv := range resp.Invoices {
+		if ctx.Err() != nil {
+			return
+		}
+		if inv == nil || inv.Status != clngrpc.ListinvoicesInvoices_PAID {
+			continue
+		}
+		tx, err := g.clnInvoiceToTransaction(ctx, inv)
+		if err != nil {
+			logger.Logger.WithError(err).WithField("payment_hash", hex.EncodeToString(inv.PaymentHash)).
+				Debug("greenlight: skipping paid invoice during history replay")
+			continue
+		}
+		if !validIncomingPreimage(tx) {
+			logger.Logger.WithField("payment_hash", tx.PaymentHash).
+				Error("Hosted node reported paid invoice with a missing or mismatched preimage; not crediting")
+			continue
+		}
+		g.publish(&events.Event{
+			Event:      "nwc_lnclient_payment_received",
+			Properties: tx,
+		})
+	}
+}
