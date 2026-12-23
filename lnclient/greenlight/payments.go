@@ -417,6 +417,7 @@ func (g *GreenlightService) publishPaymentFailed(tp *trackedPayment, reason stri
 func (g *GreenlightService) runReconciler(ctx context.Context) {
 	g.loadTracked()
 	g.startupReconcile(ctx)
+	g.publishNodePaysSnapshot(ctx)
 	t := time.NewTicker(reconcileInterval)
 	defer t.Stop()
 	for {
@@ -425,6 +426,7 @@ func (g *GreenlightService) runReconciler(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		g.publishNodePaysSnapshot(ctx)
 		g.reconciler.mu.Lock()
 		list := make([]*trackedPayment, 0, len(g.reconciler.tracked))
 		for _, tp := range g.reconciler.tracked {

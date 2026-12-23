@@ -35,6 +35,13 @@ import (
 type transactionsService struct {
 	db             *gorm.DB
 	eventPublisher events.EventPublisher
+
+	// startedAt and inFlightPays let the Greenlight orphan-pending check
+	// tell rows left by a previous process from payments still being sent
+	// by this one (see orphan_pending.go).
+	startedAt    time.Time
+	inFlightMu   sync.Mutex
+	inFlightPays map[uint]struct{}
 }
 
 type TransactionsService interface {
@@ -170,6 +177,7 @@ func NewTransactionsService(db *gorm.DB, eventPublisher events.EventPublisher) *
 	return &transactionsService{
 		db:             db,
 		eventPublisher: eventPublisher,
+		startedAt:      time.Now(),
 	}
 }
 
@@ -508,6 +516,8 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 		}).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	logger.Logger.WithFields(logrus.Fields{
 		"app_id":           appId,
@@ -625,6 +635,8 @@ func (svc *transactionsService) PayOfferSync(ctx context.Context, offer string, 
 		logger.Logger.WithField("offer", offer).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	offerPayer, ok := lnClient.(lnclient.Bolt12OfferPayer)
 	if !ok {
@@ -788,6 +800,8 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	var payKeysendResponse *lnclient.PayKeysendResponse
 
@@ -1171,6 +1185,13 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 		}
 		svc.markHoldInvoiceAccepted(lnClientTransaction.Invoice, lnClientTransaction.PaymentHash, *lnClientTransaction.SettleDeadline, false)
 
+	case lnclient.EventNodePaysSnapshot:
+		snap, ok := event.Properties.(*lnclient.NodePaysSnapshot)
+		if !ok {
+			logger.Logger.WithField("event", event).Error("Failed to cast event")
+			return
+		}
+		svc.handleNodePaysSnapshot(snap)
 	case "nwc_lnclient_payment_sent":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
 		if !ok {
