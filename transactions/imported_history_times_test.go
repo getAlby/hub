@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/db"
 	"github.com/getAlby/hub/events"
@@ -17,12 +18,18 @@ import (
 
 func nodeTime(t time.Time) int64 { return t.Unix() }
 
+// useBackend stores the configured LN backend type, as setup does.
+func useBackend(t *testing.T, svc *tests.TestService, backendType string) {
+	require.NoError(t, svc.Cfg.SetUpdate("LNBackendType", backendType, ""))
+}
+
 func TestImportedHistory_NewTransactionsUseNodeTimes(t *testing.T) {
 	ctx := context.TODO()
 	svc, err := tests.CreateTestService(t)
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	created := time.Now().Add(-10 * 24 * time.Hour).Truncate(time.Second)
 	settled := created.Add(5 * time.Second)
@@ -65,6 +72,7 @@ func TestImportedHistory_WithoutNodeTimesUsesCurrentTime(t *testing.T) {
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	before := time.Now().Add(-time.Second)
 	transactionsService.ConsumeEvent(ctx, &events.Event{
@@ -89,6 +97,7 @@ func TestImportedHistory_CorrectsAlreadyImportedTransactions(t *testing.T) {
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	created := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
 	settled := created.Add(3 * time.Second)
@@ -139,6 +148,7 @@ func TestImportedHistory_KeepsTimesOfTransactionsRecordedByThisHub(t *testing.T)
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	// the hub created this row before the node started the payment
 	hubCreated := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
@@ -175,6 +185,7 @@ func TestImportedHistory_NewTransactionsUseNodeTimeAsUpdatedAt(t *testing.T) {
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	created := time.Now().Add(-10 * 24 * time.Hour).Truncate(time.Second)
 	settled := created.Add(5 * time.Second)
@@ -207,6 +218,7 @@ func TestImportedHistory_WithoutNodeTimesUpdatedAtIsCurrentTime(t *testing.T) {
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	before := time.Now().Add(-time.Second)
 	transactionsService.ConsumeEvent(ctx, &events.Event{
@@ -229,6 +241,7 @@ func TestImportedHistory_CorrectsUpdatedAtOfAlreadyCorrectedTransactions(t *test
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	created := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
 	settled := created.Add(3 * time.Second)
@@ -285,6 +298,7 @@ func TestImportedHistory_CorrectsUpdatedAtOfTransactionsImportedWithRestoreTime(
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	created := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
 	settled := created.Add(3 * time.Second)
@@ -320,6 +334,7 @@ func TestImportedHistory_KeepsUpdatedAtOfTransactionsRecordedByThisHub(t *testin
 	require.NoError(t, err)
 	defer svc.Remove()
 	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	useBackend(t, svc, config.GreenlightBackendType)
 
 	preimage := "preimage"
 	now := time.Now()
@@ -380,5 +395,110 @@ func TestImportedHistory_KeepsUpdatedAtOfTransactionsRecordedByThisHub(t *testin
 		require.NotNil(t, stored.SettledAt)
 		assert.WithinDuration(t, *row.SettledAt, *stored.SettledAt, time.Millisecond, "row %d settled_at changed", i)
 		assert.WithinDuration(t, row.UpdatedAt, stored.UpdatedAt, time.Millisecond, "row %d updated_at changed", i)
+	}
+}
+
+// Other backends keep the upstream behaviour: a settled payment event that
+// the hub does not know yet is imported with the current time, even when the
+// node reports its own timestamps.
+func TestImportedHistory_OtherBackendsImportNewTransactionsWithCurrentTime(t *testing.T) {
+	ctx := context.TODO()
+	for _, backendType := range []string{config.LDKBackendType, config.LNDBackendType, ""} {
+		svc, err := tests.CreateTestService(t)
+		require.NoError(t, err)
+		defer svc.Remove()
+		useBackend(t, svc, backendType)
+		transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+		created := time.Now().Add(-10 * 24 * time.Hour).Truncate(time.Second)
+		settled := created.Add(5 * time.Second)
+		settledUnix := nodeTime(settled)
+
+		before := time.Now().Add(-time.Second)
+		for _, ev := range []struct {
+			event string
+			hash  string
+		}{
+			{"nwc_lnclient_payment_sent", "3a10"},
+			{"nwc_lnclient_payment_received", "3b11"},
+		} {
+			transactionsService.ConsumeEvent(ctx, &events.Event{
+				Event: ev.event,
+				Properties: &lnclient.Transaction{
+					Invoice: "lnbc1other" + ev.hash, PaymentHash: ev.hash, Preimage: "preimage", AmountMsat: 10000,
+					CreatedAt: nodeTime(created), SettledAt: &settledUnix,
+				},
+			}, map[string]interface{}{})
+
+			var stored db.Transaction
+			require.NoError(t, svc.DB.First(&stored, &db.Transaction{PaymentHash: ev.hash}).Error)
+			assert.True(t, stored.CreatedAt.After(before), "%q %s: created_at %s, want current time", backendType, ev.event, stored.CreatedAt)
+			require.NotNil(t, stored.SettledAt)
+			assert.True(t, stored.SettledAt.After(before), "%q %s: settled_at %s, want current time", backendType, ev.event, stored.SettledAt)
+			assert.True(t, stored.UpdatedAt.After(before), "%q %s: updated_at %s, want current time", backendType, ev.event, stored.UpdatedAt)
+		}
+	}
+}
+
+// Other backends keep the upstream behaviour: existing settled rows are never
+// re-dated, even when they look like they were imported later than the node's
+// own times.
+func TestImportedHistory_OtherBackendsDoNotCorrectExistingTransactions(t *testing.T) {
+	ctx := context.TODO()
+	for _, backendType := range []string{config.LDKBackendType, config.LNDBackendType, ""} {
+		svc, err := tests.CreateTestService(t)
+		require.NoError(t, err)
+		defer svc.Remove()
+		useBackend(t, svc, backendType)
+		transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+		created := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
+		settled := created.Add(3 * time.Second)
+		settledUnix := nodeTime(settled)
+		importedAt := time.Now().Add(-time.Hour)
+		preimage := "preimage"
+
+		rows := []db.Transaction{
+			// looks imported with the import time in every field
+			{Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "3c12", PaymentRequest: "lnbc1otherout",
+				CreatedAt: importedAt, SettledAt: &importedAt, UpdatedAt: importedAt},
+			{Type: constants.TRANSACTION_TYPE_INCOMING, PaymentHash: "3d13", PaymentRequest: "lnbc1otherin",
+				CreatedAt: importedAt, SettledAt: &importedAt, UpdatedAt: importedAt},
+			// has the node's created_at and settled_at, but updated_at is later
+			{Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "3e14", PaymentRequest: "lnbc1otherupd",
+				CreatedAt: created, SettledAt: &settled, UpdatedAt: importedAt},
+		}
+		for _, row := range rows {
+			row.State = constants.TRANSACTION_STATE_SETTLED
+			row.Preimage = &preimage
+			require.NoError(t, svc.DB.Create(&row).Error)
+			require.NoError(t, svc.DB.Model(&db.Transaction{}).Where("payment_hash = ?", row.PaymentHash).UpdateColumn("updated_at", row.UpdatedAt).Error)
+		}
+		var beforeRows []db.Transaction
+		require.NoError(t, svc.DB.Order("payment_hash").Find(&beforeRows).Error)
+
+		for _, ev := range []struct {
+			event string
+			tx    *lnclient.Transaction
+		}{
+			{"nwc_lnclient_payment_sent", &lnclient.Transaction{Invoice: "lnbc1otherout", PaymentHash: "3c12", Preimage: "preimage", AmountMsat: 10000,
+				CreatedAt: nodeTime(created), SettledAt: &settledUnix}},
+			{"nwc_lnclient_payment_received", &lnclient.Transaction{Invoice: "lnbc1otherin", PaymentHash: "3d13", Preimage: "preimage", AmountMsat: 10000,
+				CreatedAt: nodeTime(created), SettledAt: &settledUnix}},
+			{"nwc_lnclient_payment_sent", &lnclient.Transaction{Invoice: "lnbc1otherupd", PaymentHash: "3e14", Preimage: "preimage", AmountMsat: 10000,
+				CreatedAt: nodeTime(created), SettledAt: &settledUnix}},
+		} {
+			transactionsService.ConsumeEvent(ctx, &events.Event{Event: ev.event, Properties: ev.tx}, map[string]interface{}{})
+		}
+
+		for _, row := range beforeRows {
+			var stored []db.Transaction
+			require.NoError(t, svc.DB.Find(&stored, &db.Transaction{PaymentHash: row.PaymentHash}).Error)
+			require.Len(t, stored, 1, "%q: no duplicate row for %s", backendType, row.PaymentHash)
+			assert.True(t, stored[0].CreatedAt.Equal(row.CreatedAt), "%q %s: created_at changed from %s to %s", backendType, row.PaymentHash, row.CreatedAt, stored[0].CreatedAt)
+			require.NotNil(t, stored[0].SettledAt)
+			assert.True(t, stored[0].SettledAt.Equal(*row.SettledAt), "%q %s: settled_at changed", backendType, row.PaymentHash)
+			assert.True(t, stored[0].UpdatedAt.Equal(row.UpdatedAt), "%q %s: updated_at changed from %s to %s", backendType, row.PaymentHash, row.UpdatedAt, stored[0].UpdatedAt)
+		}
 	}
 }

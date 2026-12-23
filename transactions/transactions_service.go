@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/db"
 	"github.com/getAlby/hub/db/queries"
@@ -1119,7 +1120,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				Boostagram:      datatypes.JSON(boostagramBytes),
 				AppId:           appId,
 			}
-			setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
+			svc.setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 			if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 				logger.Logger.WithFields(logrus.Fields{
 					"payment_hash": lnClientTransaction.PaymentHash,
@@ -1224,7 +1225,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 						expiresAtValue := time.Unix(*lnClientTransaction.ExpiresAt, 0)
 						dbTransaction.ExpiresAt = &expiresAtValue
 					}
-					setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
+					svc.setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 
 					if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 						logger.Logger.WithFields(logrus.Fields{
@@ -2134,12 +2135,28 @@ func (svc *transactionsService) remapRequestedPaymentHash(lnClientTransaction *l
 	}
 }
 
+// usesGreenlightBackend reports whether this hub is configured to use the
+// Greenlight backend. The restored-history date handling only applies to
+// Greenlight, which replays its payment history on startup; other backends
+// keep the upstream behaviour.
+func (svc *transactionsService) usesGreenlightBackend() bool {
+	var userConfig db.UserConfig
+	if err := svc.db.Where(&db.UserConfig{Key: "LNBackendType"}).Limit(1).Find(&userConfig).Error; err != nil {
+		return false
+	}
+	return userConfig.Value == config.GreenlightBackendType
+}
+
 // setNodeTransactionTimes copies the node's own timestamps onto a transaction
 // that is imported from a node notification, so payments made before this hub
 // database existed (for example after restoring a node from its seed) keep
 // their real dates instead of the import time. Nodes that do not report a
 // time leave the fields unset, and the database uses the current time.
-func setNodeTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
+// It only applies to the Greenlight backend.
+func (svc *transactionsService) setNodeTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
+	if !svc.usesGreenlightBackend() {
+		return
+	}
 	if lnClientTransaction.CreatedAt > 0 {
 		dbTransaction.CreatedAt = time.Unix(lnClientTransaction.CreatedAt, 0)
 	}
@@ -2183,6 +2200,9 @@ const nodeTimePrecision = time.Second
 // created_at means the row was imported afterwards. Only such rows change.
 func (svc *transactionsService) correctImportedTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
 	if dbTransaction.ID == 0 || lnClientTransaction.CreatedAt <= 0 {
+		return
+	}
+	if !svc.usesGreenlightBackend() {
 		return
 	}
 	var current db.Transaction
