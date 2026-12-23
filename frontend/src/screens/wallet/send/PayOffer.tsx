@@ -1,6 +1,6 @@
 import React from "react";
 import { useLocation, useNavigate } from "react-router";
-import { ArrowLeftIcon, InfoIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import { toast } from "sonner";
 import type { Invoice } from "@getalby/lightning-tools/bolt11";
 import AppHeader from "src/components/AppHeader";
@@ -10,7 +10,6 @@ import { InsufficientLightningBalanceAlert } from "src/components/InsufficientLi
 import Loading from "src/components/Loading";
 import { PaymentFailedAlert } from "src/components/PaymentFailedAlert";
 import { PendingPaymentAlert } from "src/components/PendingPaymentAlert";
-import { Alert, AlertDescription, AlertTitle } from "src/components/ui/alert";
 import {
   Card,
   CardContent,
@@ -35,7 +34,6 @@ export default function PayOffer() {
   const [appId, setAppId] = React.useState<number>();
   const [isLoading, setLoading] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState("");
-  const [pendingMessage, setPendingMessage] = React.useState("");
 
   React.useEffect(() => {
     if (!offer) {
@@ -48,7 +46,6 @@ export default function PayOffer() {
       return;
     }
     setErrorMessage("");
-    setPendingMessage("");
     try {
       setLoading(true);
       const payload: PayInvoiceRequest = {
@@ -67,18 +64,6 @@ export default function PayOffer() {
           body: JSON.stringify(payload),
         }
       );
-      const pendingResponse = response as
-        (PayInvoiceResponse & { state?: string; message?: string }) | undefined;
-      if (pendingResponse?.state === "pending") {
-        // the payment was sent but its result is not known yet: it is
-        // pending, not failed. A retry is refused while it stays pending.
-        setPendingMessage(
-          pendingResponse.message ||
-            "The payment is still pending. Check the transaction list before trying again."
-        );
-        toast("BOLT-12 offer payment is pending");
-        return;
-      }
       if (!response?.preimage) {
         throw new Error("No preimage in response");
       }
@@ -118,13 +103,6 @@ export default function PayOffer() {
       <AppHeader pageTitle="Pay BOLT-12 Offer" title="Pay BOLT-12 Offer" />
       <div className="max-w-lg grid gap-4">
         <PendingPaymentAlert />
-        {pendingMessage && (
-          <Alert>
-            <InfoIcon className="h-4 w-4" />
-            <AlertTitle>Payment Pending</AlertTitle>
-            <AlertDescription>{pendingMessage}</AlertDescription>
-          </Alert>
-        )}
         {errorMessage && (
           <PaymentFailedAlert errorMessage={errorMessage} invoice={offer} />
         )}
