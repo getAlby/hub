@@ -465,39 +465,6 @@ func EnsureProvisioned(ctx context.Context, opts ProvisionOptions) (credsDir, no
 	return credsDir, nodeURI, nil
 }
 
-var reGrpcURI = regexp.MustCompile(`grpc_uri:\s*"([^"]+)"`)
-
-// ScheduleNodeURIForRegtest asks the scheduler (via glcli) where the node
-// runs. DEV ONLY: used solely for network "regtest" against a local
-// gl-testserver whose nodes get random localhost ports per schedule. On
-// real networks the node URI is derived from the device certificate.
-func ScheduleNodeURIForRegtest(dataDir, network, glcliPath, expectedSHA256 string) (string, error) {
-	if network != "regtest" {
-		return "", fmt.Errorf("scheduler node-uri override is regtest-only")
-	}
-	bin, err := resolveGlcli(glcliPath)
-	if err != nil {
-		return "", err
-	}
-	if err := VerifyGlcliSHA256(bin, expectedSHA256); err != nil {
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "-d", dataDir, "-n", network, "scheduler", "schedule").CombinedOutput() // #nosec G204 -- fixed argv
-	if err != nil {
-		return "", fmt.Errorf("glcli scheduler schedule: %w: %s", err, sanitizeGlcliOutput(string(out)))
-	}
-	m := reGrpcURI.FindStringSubmatch(string(out))
-	if m == nil {
-		return "", fmt.Errorf("no grpc_uri in schedule output")
-	}
-	return strings.TrimPrefix(strings.TrimPrefix(m[1], "https://"), "http://"), nil
-}
-
-// glcliReportedFailure detects glcli failures that exit with status 0
-// (observed: "Failed to register node: status: ...", "Failed to export node",
-// "Error calling method Xpay: RpcError ...").
 func glcliReportedFailure(out string) bool {
 	for _, line := range strings.Split(out, "\n") {
 		l := strings.TrimSpace(line)

@@ -238,10 +238,3 @@ func TestSignerGlcliEnvPreservesRegtestEnvironment(t *testing.T) {
 		}
 	}
 }
-
-func TestScheduleNodeURIForRegtestVerifiesGlcliHash(t *testing.T) {
-	bin := provisionTestGlcli(t, "#!/bin/sh\nexit 0\n")
-	if _, err := ScheduleNodeURIForRegtest(t.TempDir(), "regtest", bin, strings.Repeat("0", 64)); err == nil {
-		t.Fatal("regtest scheduler helper must reject a mismatched glcli hash")
-	}
-}

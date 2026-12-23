@@ -119,12 +119,6 @@ func (s *GreenlightSignerService) stop(shred bool) error {
 	return err
 }
 
-func (s *GreenlightSignerService) dataDirPath() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dataDir
-}
-
 func (s *GreenlightSignerService) shredSeed(dataDir string) error {
 	if dataDir == "" {
 		return nil

@@ -75,9 +75,6 @@ func sanitizeGlcliOutput(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// SanitizeOutput is the exported form for the hub's signer supervisor.
-func SanitizeOutput(s string) string { return sanitizeGlcliOutput(s) }
-
 // SanitizeLogText redacts multi-line log text in full (no 4 KiB cap).
 func SanitizeLogText(s string) string { return sanitizeLogText(s) }
 
