@@ -168,3 +168,217 @@ func TestImportedHistory_KeepsTimesOfTransactionsRecordedByThisHub(t *testing.T)
 	require.NotNil(t, stored.SettledAt)
 	assert.True(t, stored.SettledAt.Equal(hubSettled), "settled_at %s, want %s", stored.SettledAt, hubSettled)
 }
+
+func TestImportedHistory_NewTransactionsUseNodeTimeAsUpdatedAt(t *testing.T) {
+	ctx := context.TODO()
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	created := time.Now().Add(-10 * 24 * time.Hour).Truncate(time.Second)
+	settled := created.Add(5 * time.Second)
+	settledUnix := nodeTime(settled)
+
+	for _, tc := range []struct {
+		event string
+		hash  string
+	}{
+		{"nwc_lnclient_payment_sent", "1a01"},
+		{"nwc_lnclient_payment_received", "1b02"},
+	} {
+		transactionsService.ConsumeEvent(ctx, &events.Event{
+			Event: tc.event,
+			Properties: &lnclient.Transaction{
+				Invoice: "lnbc1" + tc.hash, PaymentHash: tc.hash, Preimage: "preimage", AmountMsat: 10000,
+				CreatedAt: nodeTime(created), SettledAt: &settledUnix,
+			},
+		}, map[string]interface{}{})
+
+		var stored db.Transaction
+		require.NoError(t, svc.DB.First(&stored, &db.Transaction{PaymentHash: tc.hash}).Error)
+		assert.True(t, stored.UpdatedAt.Equal(settled), "%s: updated_at %s, want node settled time %s", tc.event, stored.UpdatedAt, settled)
+	}
+}
+
+func TestImportedHistory_WithoutNodeTimesUpdatedAtIsCurrentTime(t *testing.T) {
+	ctx := context.TODO()
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	before := time.Now().Add(-time.Second)
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event: "nwc_lnclient_payment_sent",
+		Properties: &lnclient.Transaction{
+			PaymentHash: "1c03", Preimage: "preimage", AmountMsat: 10000,
+		},
+	}, map[string]interface{}{})
+
+	var stored db.Transaction
+	require.NoError(t, svc.DB.First(&stored, &db.Transaction{PaymentHash: "1c03"}).Error)
+	assert.True(t, stored.UpdatedAt.After(before), "updated_at %s, want current time", stored.UpdatedAt)
+}
+
+// Rows imported by an earlier version already have the node's created_at and
+// settled_at, but their updated_at is still the import time.
+func TestImportedHistory_CorrectsUpdatedAtOfAlreadyCorrectedTransactions(t *testing.T) {
+	ctx := context.TODO()
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	created := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
+	settled := created.Add(3 * time.Second)
+	settledUnix := nodeTime(settled)
+	importedAt := time.Now().Add(-time.Hour)
+
+	preimage := "preimage"
+	for _, row := range []db.Transaction{
+		{Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "1d04", PaymentRequest: "lnbc1corrected"},
+		// incoming: the node's created_at is the invoice creation, before payment
+		{Type: constants.TRANSACTION_TYPE_INCOMING, PaymentHash: "1e05", PaymentRequest: "lnbc1correctedin"},
+	} {
+		row.State = constants.TRANSACTION_STATE_SETTLED
+		row.Preimage = &preimage
+		row.CreatedAt = created
+		row.SettledAt = &settled
+		row.UpdatedAt = importedAt
+		require.NoError(t, svc.DB.Create(&row).Error)
+		// make sure the fixture really has the import time as updated_at
+		require.NoError(t, svc.DB.Model(&db.Transaction{}).Where("payment_hash = ?", row.PaymentHash).UpdateColumn("updated_at", importedAt).Error)
+	}
+
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event: "nwc_lnclient_payment_sent",
+		Properties: &lnclient.Transaction{
+			Invoice: "lnbc1corrected", PaymentHash: "1d04", Preimage: "preimage", AmountMsat: 10000,
+			CreatedAt: nodeTime(created), SettledAt: &settledUnix,
+		},
+	}, map[string]interface{}{})
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event: "nwc_lnclient_payment_received",
+		Properties: &lnclient.Transaction{
+			Invoice: "lnbc1correctedin", PaymentHash: "1e05", Preimage: "preimage", AmountMsat: 10000,
+			CreatedAt: nodeTime(created), SettledAt: &settledUnix,
+		},
+	}, map[string]interface{}{})
+
+	for _, hash := range []string{"1d04", "1e05"} {
+		var stored []db.Transaction
+		require.NoError(t, svc.DB.Find(&stored, &db.Transaction{PaymentHash: hash}).Error)
+		require.Len(t, stored, 1, "no duplicate row for %s", hash)
+		assert.True(t, stored[0].CreatedAt.Equal(created), "%s: created_at %s, want %s", hash, stored[0].CreatedAt, created)
+		require.NotNil(t, stored[0].SettledAt)
+		assert.True(t, stored[0].SettledAt.Equal(settled), "%s: settled_at %s, want %s", hash, stored[0].SettledAt, settled)
+		assert.True(t, stored[0].UpdatedAt.Equal(settled), "%s: updated_at %s, want node settled time %s", hash, stored[0].UpdatedAt, settled)
+	}
+}
+
+// Rows imported earlier with the restore time in every field get the node's
+// updated_at together with the corrected created_at and settled_at.
+func TestImportedHistory_CorrectsUpdatedAtOfTransactionsImportedWithRestoreTime(t *testing.T) {
+	ctx := context.TODO()
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	created := time.Now().Add(-6 * 24 * time.Hour).Truncate(time.Second)
+	settled := created.Add(3 * time.Second)
+	settledUnix := nodeTime(settled)
+	importedAt := time.Now().Add(-time.Hour)
+	preimage := "preimage"
+	row := db.Transaction{
+		Type: constants.TRANSACTION_TYPE_OUTGOING, State: constants.TRANSACTION_STATE_SETTLED,
+		PaymentHash: "1f06", PaymentRequest: "lnbc1restore", Preimage: &preimage,
+		CreatedAt: importedAt, SettledAt: &importedAt,
+	}
+	require.NoError(t, svc.DB.Create(&row).Error)
+
+	transactionsService.ConsumeEvent(ctx, &events.Event{
+		Event: "nwc_lnclient_payment_sent",
+		Properties: &lnclient.Transaction{
+			Invoice: "lnbc1restore", PaymentHash: "1f06", Preimage: "preimage", AmountMsat: 10000,
+			CreatedAt: nodeTime(created), SettledAt: &settledUnix,
+		},
+	}, map[string]interface{}{})
+
+	var stored db.Transaction
+	require.NoError(t, svc.DB.First(&stored, &db.Transaction{PaymentHash: "1f06"}).Error)
+	assert.True(t, stored.CreatedAt.Equal(created), "created_at %s, want %s", stored.CreatedAt, created)
+	require.NotNil(t, stored.SettledAt)
+	assert.True(t, stored.SettledAt.Equal(settled), "settled_at %s, want %s", stored.SettledAt, settled)
+	assert.True(t, stored.UpdatedAt.Equal(settled), "updated_at %s, want node settled time %s", stored.UpdatedAt, settled)
+}
+
+func TestImportedHistory_KeepsUpdatedAtOfTransactionsRecordedByThisHub(t *testing.T) {
+	ctx := context.TODO()
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	preimage := "preimage"
+	now := time.Now()
+
+	// outgoing payment sent by this hub today and settled seconds later
+	hubCreated := now.Add(-20 * time.Minute)
+	hubSettled := hubCreated.Add(16 * time.Second)
+	nodeCreated := hubCreated.Add(time.Second).Truncate(time.Second)
+	nodeSettled := hubSettled.Truncate(time.Second)
+	nodeSettledUnix := nodeTime(nodeSettled)
+
+	// incoming invoice created by this hub days ago and paid today: the hub
+	// settled it when it was paid, so updated_at is the payment time
+	invoiceCreated := now.Add(-3 * 24 * time.Hour)
+	invoicePaid := now.Add(-10 * time.Minute)
+	paidUnix := nodeTime(invoicePaid.Truncate(time.Second))
+
+	// outgoing payment that completed while the hub was offline and was
+	// settled by the startup reconciliation, long after the node settled it
+	lateCreated := now.Add(-2 * 24 * time.Hour)
+	lateNodeSettled := lateCreated.Add(5 * time.Second).Truncate(time.Second)
+	lateHubSettled := now.Add(-time.Hour)
+	lateNodeSettledUnix := nodeTime(lateNodeSettled)
+
+	rows := []db.Transaction{
+		{Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "2a07", PaymentRequest: "lnbc1live",
+			CreatedAt: hubCreated, SettledAt: &hubSettled, UpdatedAt: hubSettled},
+		{Type: constants.TRANSACTION_TYPE_INCOMING, PaymentHash: "2b08", PaymentRequest: "lnbc1livein",
+			CreatedAt: invoiceCreated, SettledAt: &invoicePaid, UpdatedAt: invoicePaid},
+		{Type: constants.TRANSACTION_TYPE_OUTGOING, PaymentHash: "2c09", PaymentRequest: "lnbc1late",
+			CreatedAt: lateCreated, SettledAt: &lateHubSettled, UpdatedAt: lateHubSettled},
+	}
+	for _, row := range rows {
+		row.State = constants.TRANSACTION_STATE_SETTLED
+		row.Preimage = &preimage
+		require.NoError(t, svc.DB.Create(&row).Error)
+		require.NoError(t, svc.DB.Model(&db.Transaction{}).Where("payment_hash = ?", row.PaymentHash).UpdateColumn("updated_at", row.UpdatedAt).Error)
+	}
+
+	for _, ev := range []struct {
+		event string
+		tx    *lnclient.Transaction
+	}{
+		{"nwc_lnclient_payment_sent", &lnclient.Transaction{Invoice: "lnbc1live", PaymentHash: "2a07", Preimage: "preimage", AmountMsat: 10000,
+			CreatedAt: nodeTime(nodeCreated), SettledAt: &nodeSettledUnix}},
+		{"nwc_lnclient_payment_received", &lnclient.Transaction{Invoice: "lnbc1livein", PaymentHash: "2b08", Preimage: "preimage", AmountMsat: 10000,
+			CreatedAt: nodeTime(invoiceCreated.Truncate(time.Second)), SettledAt: &paidUnix}},
+		{"nwc_lnclient_payment_sent", &lnclient.Transaction{Invoice: "lnbc1late", PaymentHash: "2c09", Preimage: "preimage", AmountMsat: 10000,
+			CreatedAt: nodeTime(lateCreated.Truncate(time.Second)), SettledAt: &lateNodeSettledUnix}},
+	} {
+		transactionsService.ConsumeEvent(ctx, &events.Event{Event: ev.event, Properties: ev.tx}, map[string]interface{}{})
+	}
+
+	for i, row := range rows {
+		var stored db.Transaction
+		require.NoError(t, svc.DB.First(&stored, &db.Transaction{PaymentHash: row.PaymentHash}).Error)
+		assert.WithinDuration(t, row.CreatedAt, stored.CreatedAt, time.Millisecond, "row %d created_at changed", i)
+		require.NotNil(t, stored.SettledAt)
+		assert.WithinDuration(t, *row.SettledAt, *stored.SettledAt, time.Millisecond, "row %d settled_at changed", i)
+		assert.WithinDuration(t, row.UpdatedAt, stored.UpdatedAt, time.Millisecond, "row %d updated_at changed", i)
+	}
+}

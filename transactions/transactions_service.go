@@ -2147,7 +2147,34 @@ func setNodeTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction 
 		settledAt := time.Unix(*lnClientTransaction.SettledAt, 0)
 		dbTransaction.SettledAt = &settledAt
 	}
+	// the transaction list is ordered by, and shows, updated_at, so an
+	// imported transaction gets the node's time there as well (GORM keeps a
+	// non-zero updated_at on create)
+	if updatedAt, ok := nodeHistoryUpdatedAt(lnClientTransaction); ok {
+		dbTransaction.UpdatedAt = updatedAt
+	}
 }
+
+// nodeHistoryUpdatedAt returns the time an imported transaction should carry
+// as updated_at: the node's settled time, or the node's created time when the
+// node reports no settled time.
+func nodeHistoryUpdatedAt(lnClientTransaction *lnclient.Transaction) (time.Time, bool) {
+	if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+		return time.Unix(*lnClientTransaction.SettledAt, 0), true
+	}
+	if lnClientTransaction.CreatedAt > 0 {
+		return time.Unix(lnClientTransaction.CreatedAt, 0), true
+	}
+	return time.Time{}, false
+}
+
+// importedUpdatedAtTolerance is how much later than the settlement a settled
+// transaction's updated_at may be before it is treated as the time of a later
+// import rather than the settlement itself.
+const importedUpdatedAtTolerance = time.Minute
+
+// nodeTimePrecision is the precision of the timestamps reported by the node.
+const nodeTimePrecision = time.Second
 
 // correctImportedTransactionTimes fixes the dates of a settled transaction
 // that was imported with the import time instead of the node's time. A
@@ -2164,14 +2191,25 @@ func (svc *transactionsService) correctImportedTransactionTimes(dbTransaction *d
 		return
 	}
 	nodeCreatedAt := time.Unix(lnClientTransaction.CreatedAt, 0)
-	if !current.CreatedAt.After(nodeCreatedAt) {
+	updates := map[string]interface{}{}
+	// node times have one-second precision, while a row recorded by this hub
+	// keeps fractions of a second, so allow one second before treating a
+	// later created_at as the time of an import
+	if current.CreatedAt.After(nodeCreatedAt.Add(nodeTimePrecision)) {
+		// imported with the import time: restore the node's dates
+		updates["created_at"] = nodeCreatedAt
+		if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+			updates["settled_at"] = time.Unix(*lnClientTransaction.SettledAt, 0)
+		}
+		if updatedAt, ok := nodeHistoryUpdatedAt(lnClientTransaction); ok {
+			updates["updated_at"] = updatedAt
+		}
+	} else if updatedAt, ok := importedUpdatedAtToCorrect(&current, lnClientTransaction); ok {
+		// dates already correct, but updated_at is still the import time
+		updates["updated_at"] = updatedAt
+	}
+	if len(updates) == 0 {
 		return
-	}
-	updates := map[string]interface{}{
-		"created_at": nodeCreatedAt,
-	}
-	if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
-		updates["settled_at"] = time.Unix(*lnClientTransaction.SettledAt, 0)
 	}
 	if err := svc.db.Model(&db.Transaction{}).Where("id = ?", current.ID).UpdateColumns(updates).Error; err != nil {
 		logger.Logger.WithField("payment_hash", current.PaymentHash).WithError(err).Error("Failed to correct imported transaction times")
@@ -2181,4 +2219,29 @@ func (svc *transactionsService) correctImportedTransactionTimes(dbTransaction *d
 		"payment_hash": current.PaymentHash,
 		"type":         current.Type,
 	}).Info("Corrected imported transaction times")
+}
+
+// importedUpdatedAtToCorrect returns the node's time for updated_at when a
+// settled transaction already has the node's dates but its updated_at is
+// still the time it was imported or corrected.
+//
+// This is safe for transactions recorded by this hub: the hub settles a
+// transaction by writing settled_at and updated_at in the same update, both
+// with its own clock, even when it learns about the settlement late (for
+// example at startup after being offline). Such a row therefore has
+// updated_at within moments of settled_at. An imported row keeps the import
+// time in updated_at while settled_at holds the node's settlement time, so
+// its updated_at is later than both by far more than the tolerance. Rows
+// whose updated_at is earlier than the settlement (for example an expired
+// invoice settled afterwards without bumping updated_at) are left alone.
+func importedUpdatedAtToCorrect(current *db.Transaction, lnClientTransaction *lnclient.Transaction) (time.Time, bool) {
+	updatedAt, ok := nodeHistoryUpdatedAt(lnClientTransaction)
+	if !ok || current.SettledAt == nil {
+		return time.Time{}, false
+	}
+	if current.UpdatedAt.After(updatedAt.Add(importedUpdatedAtTolerance)) &&
+		current.UpdatedAt.After(current.SettledAt.Add(importedUpdatedAtTolerance)) {
+		return updatedAt, true
+	}
+	return time.Time{}, false
 }
