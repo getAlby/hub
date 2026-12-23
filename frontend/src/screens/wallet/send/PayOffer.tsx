@@ -69,7 +69,9 @@ export default function PayOffer() {
       }
       const paidAmountSat = Math.max(
         1,
-        Math.round((response.amountMsat || Number(amountSat || 0) * 1000) / 1000)
+        Math.round(
+          (response.amountMsat || Number(amountSat || 0) * 1000) / 1000
+        )
       );
       navigate("/wallet/send/success", {
         state: {
