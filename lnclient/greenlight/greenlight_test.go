@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
@@ -347,13 +348,16 @@ func (m *mockNode) ListInvoices(ctx context.Context, req *clngrpc.ListinvoicesRe
 	defer m.mu.Unlock()
 
 	results := []*clngrpc.ListinvoicesInvoices{}
+	// Return copies, like a real RPC response. Tests change stored invoices
+	// under m.mu while the pump reads earlier results, so sharing the stored
+	// objects would be a data race.
 	if len(req.PaymentHash) > 0 {
 		if inv, ok := m.invoices[hex.EncodeToString(req.PaymentHash)]; ok {
-			results = append(results, inv)
+			results = append(results, proto.Clone(inv).(*clngrpc.ListinvoicesInvoices))
 		}
 	} else {
 		for _, inv := range m.invoices {
-			results = append(results, inv)
+			results = append(results, proto.Clone(inv).(*clngrpc.ListinvoicesInvoices))
 		}
 	}
 	return &clngrpc.ListinvoicesResponse{Invoices: results}, nil
