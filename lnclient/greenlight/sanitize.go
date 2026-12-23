@@ -61,7 +61,7 @@ func sanitizeGlcliOutput(s string) string {
 		fields := strings.Fields(line)
 		run := 0
 		for _, f := range fields {
-			if _, ok := set[strings.ToLower(strings.Trim(f, ".,:;\"'"))]; ok {
+			if _, ok := set[strings.ToLower(strings.Trim(f, ".,:;\"'()[]{}<>"))]; ok {
 				run++
 				if run >= 12 {
 					lines[i] = "[redacted]"

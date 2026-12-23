@@ -428,6 +428,11 @@ func (g *GreenlightService) SendKeysend(amount uint64, destination string, custo
 		return nil, g.resolvePayError(err, tp, "keysend")
 	}
 	if resp == nil {
+		tp := &trackedPayment{PaymentHash: requestedHash, Label: label, AmountMsat: amount, Started: time.Now(), RequestedPaymentHash: requestedHash}
+		if requestedHash == "" {
+			tp.PaymentHash = label
+		}
+		g.trackPayment(tp)
 		return nil, fmt.Errorf("%w: empty keysend response", lnclient.ErrPaymentPending)
 	}
 	if !preimageMatches(resp.PaymentHash, resp.PaymentPreimage) {
