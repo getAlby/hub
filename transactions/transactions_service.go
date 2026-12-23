@@ -580,6 +580,24 @@ func (svc *transactionsService) PayOfferSync(ctx context.Context, offer string, 
 		balanceValidationLock.Lock()
 		defer balanceValidationLock.Unlock()
 		return svc.db.Transaction(func(tx *gorm.DB) error {
+			// offers are reusable, so unlike invoices they can be paid more than
+			// once. But only one payment can be pending for an offer at a time:
+			// a retry while an earlier payment is still pending could pay twice.
+			var existingPendingTransaction db.Transaction
+			pendingResult := tx.Limit(1).Find(&existingPendingTransaction, &db.Transaction{
+				Type:           constants.TRANSACTION_TYPE_OUTGOING,
+				PaymentRequest: strings.ToLower(offer),
+				State:          constants.TRANSACTION_STATE_PENDING,
+			})
+			if pendingResult.Error != nil {
+				logger.Logger.WithField("offer", offer).WithError(pendingResult.Error).Error("Failed to check for pending payments for this offer")
+				return errors.New("failed to check for existing payments")
+			}
+			if pendingResult.RowsAffected > 0 {
+				logger.Logger.WithField("offer", offer).Debug("this offer already has a pending payment")
+				return errors.New("there is already a payment pending for this offer")
+			}
+
 			if err := svc.validateCanPay(tx, appId, paymentAmountMsat, offerInfo.Description, false); err != nil {
 				return err
 			}

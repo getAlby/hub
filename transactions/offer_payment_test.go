@@ -81,3 +81,66 @@ func TestSendPaymentSync_Bolt12OfferPendingPersistsHash(t *testing.T) {
 	assert.Equal(t, constants.TRANSACTION_STATE_PENDING, stored.State)
 	assert.Equal(t, paymentHash, stored.PaymentHash)
 }
+
+func TestSendPaymentSync_Bolt12OfferRefusesRetryWhilePending(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	mockLn := svc.LNClient.(*tests.MockLn)
+	mockLn.SupportsBolt12 = true
+	amountMsat := uint64(123_000)
+	mockLn.MockOfferInfo = &lnclient.OfferInfo{
+		AmountMsat:  &amountMsat,
+		Description: "pending offer",
+	}
+	mockLn.PayOfferResponses = []*lnclient.PayOfferResponse{
+		{PaymentHash: strings.Repeat("cd", 32)},
+		{Preimage: "123preimage", PaymentHash: strings.Repeat("ef", 32)},
+	}
+	mockLn.PayOfferErrors = []error{lnclient.ErrPaymentPending}
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	// the first payment ends with an unknown outcome and stays pending
+	_, err = transactionsService.SendPaymentSync("lno1pendingoffer", nil, nil, svc.LNClient, nil, nil)
+	require.ErrorIs(t, err, lnclient.ErrPaymentPending)
+
+	// a retry of the same offer (in a different letter case) is refused
+	_, err = transactionsService.SendPaymentSync("LNO1PENDINGOFFER", nil, nil, svc.LNClient, nil, nil)
+	require.EqualError(t, err, "there is already a payment pending for this offer")
+
+	// the node was not asked to pay a second time
+	assert.Len(t, mockLn.PayOfferResponses, 1)
+
+	var count int64
+	require.NoError(t, svc.DB.Model(&db.Transaction{}).Where("payment_request = ?", "lno1pendingoffer").Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+
+	// a different offer is not blocked by the pending payment
+	_, err = transactionsService.SendPaymentSync("lno1otheroffer", nil, nil, svc.LNClient, nil, nil)
+	require.NoError(t, err)
+}
+
+func TestSendPaymentSync_Bolt12OfferCanBePaidAgainAfterSettled(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	mockLn := svc.LNClient.(*tests.MockLn)
+	mockLn.SupportsBolt12 = true
+	amountMsat := uint64(123_000)
+	mockLn.MockOfferInfo = &lnclient.OfferInfo{
+		AmountMsat:  &amountMsat,
+		Description: "reusable offer",
+	}
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	// offers are reusable: an earlier settled payment must not block a new one
+	for range 2 {
+		transaction, err := transactionsService.SendPaymentSync("lno1mockoffer", nil, nil, svc.LNClient, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, transaction.State)
+	}
+}
