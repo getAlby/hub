@@ -21,6 +21,7 @@ import (
 	"github.com/getAlby/hub/apps"
 	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/events"
+	"github.com/getAlby/hub/lnclient"
 	"github.com/getAlby/hub/logger"
 	"github.com/getAlby/hub/service"
 	"github.com/getAlby/hub/swaps"
@@ -702,6 +703,13 @@ func (httpSvc *HttpService) sendPaymentHandler(c echo.Context) error {
 	paymentResponse, err := httpSvc.api.SendPayment(ctx, c.Param("invoice"), amountMsat, payInvoiceRequest.Metadata, payInvoiceRequest.FromAppID)
 
 	if err != nil {
+		// the outcome is unknown: the payment is still pending, not failed
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return c.JSON(http.StatusAccepted, PendingPaymentResponse{
+				State:   "pending",
+				Message: "The payment is still pending. Its result is not known yet. Check the transaction list before trying again.",
+			})
+		}
 		return c.JSON(http.StatusInternalServerError, ErrorResponse{
 			Message: err.Error(),
 		})
