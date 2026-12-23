@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/db"
 	"github.com/getAlby/hub/db/queries"
@@ -34,6 +35,13 @@ import (
 type transactionsService struct {
 	db             *gorm.DB
 	eventPublisher events.EventPublisher
+
+	// startedAt and inFlightPays let the Greenlight orphan-pending check
+	// tell rows left by a previous process from payments still being sent
+	// by this one (see orphan_pending.go).
+	startedAt    time.Time
+	inFlightMu   sync.Mutex
+	inFlightPays map[uint]struct{}
 }
 
 type TransactionsService interface {
@@ -42,6 +50,7 @@ type TransactionsService interface {
 	LookupTransaction(ctx context.Context, paymentHash string, transactionType *string, lnClient lnclient.LNClient, appId *uint) (*Transaction, error)
 	ListTransactions(ctx context.Context, from, until, limit, offset uint64, unpaidOutgoing bool, unpaidIncoming bool, lnClient lnclient.LNClient, appId *uint, forceFilterByAppId bool, filters *ListTransactionsFilters) (transactions []Transaction, totalCount uint64, err error)
 	SendPaymentSync(payReq string, amountMsat *uint64, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
+	PayOfferSync(ctx context.Context, offer string, offerInfo *lnclient.OfferInfo, amountMsat *uint64, payerNote string, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	SendKeysend(amountMsat uint64, destination string, customRecords []lnclient.TLVRecord, preimage string, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	MakeHoldInvoice(ctx context.Context, amountMsat uint64, description string, descriptionHash string, expiry uint64, paymentHash string, minCltvExpiryDelta *uint64, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	SettleHoldInvoice(ctx context.Context, preimage string, lnClient lnclient.LNClient, appId uint) (*Transaction, error)
@@ -168,6 +177,7 @@ func NewTransactionsService(db *gorm.DB, eventPublisher events.EventPublisher) *
 	return &transactionsService{
 		db:             db,
 		eventPublisher: eventPublisher,
+		startedAt:      time.Now(),
 	}
 }
 
@@ -338,6 +348,19 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 	}
 
 	payReq = strings.ToLower(payReq)
+	if strings.HasPrefix(payReq, "lno1") {
+		// Only backends with the optional BOLT12 offer capability (Greenlight)
+		// pay offers here. Any other backend falls through to the upstream
+		// path, where the offer is rejected as it is not a BOLT11 invoice.
+		if offerPayer, ok := lnClient.(lnclient.Bolt12OfferPayer); ok {
+			offerInfo, err := offerPayer.DecodeOffer(context.Background(), payReq)
+			if err != nil {
+				return nil, err
+			}
+			return svc.PayOfferSync(context.Background(), payReq, offerInfo, amountMsat, "", metadata, lnClient, appId, requestEventId)
+		}
+	}
+
 	paymentRequest, err := decodepay.Decodepay(payReq)
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
@@ -493,6 +516,8 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 		}).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	logger.Logger.WithFields(logrus.Fields{
 		"app_id":           appId,
@@ -517,6 +542,12 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 			"bolt11": payReq,
 		}).WithError(err).Error("Failed to send payment")
 
+		// outcome unknown (remote node): keep it pending, the backend reports
+		// the final state with a payment_sent or payment_failed event
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+
 		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"bolt11": payReq,
@@ -532,6 +563,120 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 		return nil, err
 	}
 
+	return settledTransaction, nil
+}
+
+func (svc *transactionsService) PayOfferSync(ctx context.Context, offer string, offerInfo *lnclient.OfferInfo, amountMsat *uint64, payerNote string, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error) {
+	var metadataBytes []byte
+	if metadata != nil {
+		var err error
+		metadataBytes, err = json.Marshal(metadata)
+		if err != nil {
+			return nil, err
+		}
+		if len(metadataBytes) > constants.INVOICE_METADATA_MAX_LENGTH {
+			return nil, fmt.Errorf("encoded payment metadata provided is too large. Limit: %d Received: %d", constants.INVOICE_METADATA_MAX_LENGTH, len(metadataBytes))
+		}
+	}
+
+	paymentAmountMsat := uint64(0)
+	if offerInfo.AmountMsat != nil {
+		paymentAmountMsat = *offerInfo.AmountMsat
+		if amountMsat != nil && *amountMsat != 0 && *amountMsat != paymentAmountMsat {
+			return nil, fmt.Errorf("amount %d does not match the offer amount %d", *amountMsat, paymentAmountMsat)
+		}
+	} else if amountMsat != nil && *amountMsat > 0 {
+		paymentAmountMsat = *amountMsat
+	} else {
+		return nil, errors.New("an amount is required to pay a variable-amount offer")
+	}
+
+	var dbTransaction db.Transaction
+	err := func() error {
+		balanceValidationLock.Lock()
+		defer balanceValidationLock.Unlock()
+		return svc.db.Transaction(func(tx *gorm.DB) error {
+			// offers are reusable, so unlike invoices they can be paid more than
+			// once. But only one payment can be pending for an offer at a time:
+			// a retry while an earlier payment is still pending could pay twice.
+			var existingPendingTransaction db.Transaction
+			pendingResult := tx.Limit(1).Find(&existingPendingTransaction, &db.Transaction{
+				Type:           constants.TRANSACTION_TYPE_OUTGOING,
+				PaymentRequest: strings.ToLower(offer),
+				State:          constants.TRANSACTION_STATE_PENDING,
+			})
+			if pendingResult.Error != nil {
+				logger.Logger.WithField("offer", offer).WithError(pendingResult.Error).Error("Failed to check for pending payments for this offer")
+				return errors.New("failed to check for existing payments")
+			}
+			if pendingResult.RowsAffected > 0 {
+				logger.Logger.WithField("offer", offer).Debug("this offer already has a pending payment")
+				return errors.New("there is already a payment pending for this offer")
+			}
+
+			if err := svc.validateCanPay(tx, appId, paymentAmountMsat, offerInfo.Description, false); err != nil {
+				return err
+			}
+			dbTransaction = db.Transaction{
+				AppId:          appId,
+				RequestEventId: requestEventId,
+				Type:           constants.TRANSACTION_TYPE_OUTGOING,
+				State:          constants.TRANSACTION_STATE_PENDING,
+				FeeReserveMsat: CalculateFeeReserveMsat(paymentAmountMsat),
+				AmountMsat:     paymentAmountMsat,
+				PaymentRequest: strings.ToLower(offer),
+				Description:    offerInfo.Description,
+				Metadata:       datatypes.JSON(metadataBytes),
+			}
+			return tx.Create(&dbTransaction).Error
+		})
+	}()
+	if err != nil {
+		logger.Logger.WithField("offer", offer).WithError(err).Error("Failed to create DB transaction")
+		return nil, err
+	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
+
+	offerPayer, ok := lnClient.(lnclient.Bolt12OfferPayer)
+	if !ok {
+		return nil, errors.New("paying BOLT12 offers is not supported by this LN backend")
+	}
+	payCtx := lnclient.WithOfferPaymentHashCallback(ctx, func(paymentHash string) {
+		if updateErr := svc.db.Model(&dbTransaction).Update("payment_hash", paymentHash).Error; updateErr != nil {
+			logger.Logger.WithField("offer", offer).WithError(updateErr).Error("Failed to persist pending BOLT12 payment hash before pay")
+		} else {
+			dbTransaction.PaymentHash = paymentHash
+		}
+	})
+	response, err := offerPayer.PayOfferSync(payCtx, offer, amountMsat, payerNote)
+	if err != nil {
+		if response != nil && response.PaymentHash != "" {
+			if updateErr := svc.db.Model(&dbTransaction).Update("payment_hash", response.PaymentHash).Error; updateErr != nil {
+				logger.Logger.WithField("offer", offer).WithError(updateErr).Error("Failed to persist pending BOLT12 payment hash")
+			}
+		}
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
+			logger.Logger.WithField("offer", offer).WithError(markFailedErr).Error("Failed to mark BOLT12 payment as failed")
+		}
+		return nil, err
+	}
+	if response == nil || response.Preimage == "" || response.PaymentHash == "" {
+		err := errors.New("BOLT12 payment returned no payment proof")
+		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
+			logger.Logger.WithField("offer", offer).WithError(markFailedErr).Error("Failed to mark BOLT12 payment as failed")
+		}
+		return nil, err
+	}
+
+	dbTransaction.PaymentHash = response.PaymentHash
+	settledTransaction, err := svc.markTransactionSettled(&dbTransaction, response.Preimage, response.FeeMsat, false)
+	if err != nil {
+		return nil, err
+	}
 	return settledTransaction, nil
 }
 
@@ -655,6 +800,8 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	var payKeysendResponse *lnclient.PayKeysendResponse
 
@@ -696,6 +843,10 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 			"amount_msat": amountMsat,
 		}).WithError(err).Error("Failed to send payment")
 
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+
 		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"destination": destination,
@@ -704,6 +855,32 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}
 
 		return nil, err
+	}
+
+	// Backends that derive their own keysend preimage (CLN-family, e.g.
+	// Greenlight) report the values that settled; record those instead of
+	// the synthesized ones. Backends that honour the preimage (LDK, LND)
+	// leave Preimage empty or equal, so nothing changes for them.
+	if payKeysendResponse != nil && payKeysendResponse.Preimage != "" && payKeysendResponse.Preimage != preimage {
+		preimage = payKeysendResponse.Preimage
+		paymentHash := payKeysendResponse.PaymentHash
+		if paymentHash == "" {
+			preImageBytes, err := hex.DecodeString(preimage)
+			if err != nil {
+				return nil, fmt.Errorf("backend returned an undecodable keysend preimage: %w", err)
+			}
+			sum := sha256.Sum256(preImageBytes)
+			paymentHash = hex.EncodeToString(sum[:])
+		}
+		err = svc.db.Model(&dbTransaction).Updates(map[string]interface{}{
+			"payment_hash": paymentHash,
+			"preimage":     preimage,
+		}).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to update transaction with the actual keysend preimage: %w", err)
+		}
+		dbTransaction.PaymentHash = paymentHash
+		dbTransaction.Preimage = &preimage
 	}
 
 	// the payment definitely succeeded
@@ -973,6 +1150,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				Boostagram:      datatypes.JSON(boostagramBytes),
 				AppId:           appId,
 			}
+			svc.setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 			if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 				logger.Logger.WithFields(logrus.Fields{
 					"payment_hash": lnClientTransaction.PaymentHash,
@@ -993,6 +1171,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to mark transaction as settled")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 
 	case "nwc_lnclient_hold_invoice_accepted":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
@@ -1006,12 +1185,23 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 		}
 		svc.markHoldInvoiceAccepted(lnClientTransaction.Invoice, lnClientTransaction.PaymentHash, *lnClientTransaction.SettleDeadline, false)
 
+	case lnclient.EventNodePaysSnapshot:
+		snap, ok := event.Properties.(*lnclient.NodePaysSnapshot)
+		if !ok {
+			logger.Logger.WithField("event", event).Error("Failed to cast event")
+			return
+		}
+		svc.handleNodePaysSnapshot(snap)
 	case "nwc_lnclient_payment_sent":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
 		if !ok {
 			logger.Logger.WithField("event", event).Error("Failed to cast event")
 			return
 		}
+
+		// a keysend reconciled after an ambiguous error settles under the
+		// node's own payment hash
+		svc.remapRequestedPaymentHash(lnClientTransaction)
 
 		var dbTransaction db.Transaction
 
@@ -1072,6 +1262,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 						expiresAtValue := time.Unix(*lnClientTransaction.ExpiresAt, 0)
 						dbTransaction.ExpiresAt = &expiresAtValue
 					}
+					svc.setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 
 					if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 						logger.Logger.WithFields(logrus.Fields{
@@ -1088,6 +1279,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to update transaction")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 	case "nwc_lnclient_payment_failed":
 		paymentFailedAsyncProperties, ok := event.Properties.(*lnclient.PaymentFailedEventProperties)
 		if !ok {
@@ -1663,6 +1855,7 @@ func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transac
 			"FeeReserveMsat": 0,
 			"SettledAt":      &settledAt,
 			"SelfPayment":    selfPayment,
+			"PaymentHash":    dbTransaction.PaymentHash,
 		}).Error
 		if err != nil {
 			logger.Logger.WithFields(logrus.Fields{
@@ -1732,6 +1925,10 @@ func (svc *transactionsService) createSettledTransactionFromNotification(dbTrans
 		}
 
 		settledAt := time.Now()
+		if dbTransaction.SettledAt != nil {
+			// the node reported when the payment really settled (history import)
+			settledAt = *dbTransaction.SettledAt
+		}
 		dbTransaction.State = constants.TRANSACTION_STATE_SETTLED
 		dbTransaction.Preimage = &preimage
 		dbTransaction.FeeMsat = feeMsat
@@ -1954,4 +2151,154 @@ func (svc *transactionsService) markPaymentFailed(dbTransaction *db.Transaction,
 	}
 	svc.publishEvents(eventsToPublish)
 	return markedFailed, nil
+}
+
+// remapRequestedPaymentHash moves a pending outgoing payment recorded under a
+// synthesized keysend payment hash to the hash the backend actually used
+// (lnclient.MetadataRequestedPaymentHash), so the sent event finds it.
+func (svc *transactionsService) remapRequestedPaymentHash(lnClientTransaction *lnclient.Transaction) {
+	if lnClientTransaction == nil || lnClientTransaction.Metadata == nil {
+		return
+	}
+	requested, ok := lnClientTransaction.Metadata[lnclient.MetadataRequestedPaymentHash].(string)
+	if !ok || requested == "" || requested == lnClientTransaction.PaymentHash {
+		return
+	}
+	result := svc.db.Model(&db.Transaction{}).
+		Where("type = ? AND state = ? AND payment_hash = ?", constants.TRANSACTION_TYPE_OUTGOING, constants.TRANSACTION_STATE_PENDING, requested).
+		Updates(map[string]interface{}{"payment_hash": lnClientTransaction.PaymentHash})
+	if result.Error != nil {
+		logger.Logger.WithError(result.Error).Error("Failed to remap keysend payment hash")
+	}
+}
+
+// usesGreenlightBackend reports whether this hub is configured to use the
+// Greenlight backend. The restored-history date handling only applies to
+// Greenlight, which replays its payment history on startup; other backends
+// keep the upstream behaviour.
+func (svc *transactionsService) usesGreenlightBackend() bool {
+	var userConfig db.UserConfig
+	if err := svc.db.Where(&db.UserConfig{Key: "LNBackendType"}).Limit(1).Find(&userConfig).Error; err != nil {
+		return false
+	}
+	return userConfig.Value == config.GreenlightBackendType
+}
+
+// setNodeTransactionTimes copies the node's own timestamps onto a transaction
+// that is imported from a node notification, so payments made before this hub
+// database existed (for example after restoring a node from its seed) keep
+// their real dates instead of the import time. Nodes that do not report a
+// time leave the fields unset, and the database uses the current time.
+// It only applies to the Greenlight backend.
+func (svc *transactionsService) setNodeTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
+	if !svc.usesGreenlightBackend() {
+		return
+	}
+	if lnClientTransaction.CreatedAt > 0 {
+		dbTransaction.CreatedAt = time.Unix(lnClientTransaction.CreatedAt, 0)
+	}
+	if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+		settledAt := time.Unix(*lnClientTransaction.SettledAt, 0)
+		dbTransaction.SettledAt = &settledAt
+	}
+	// the transaction list is ordered by, and shows, updated_at, so an
+	// imported transaction gets the node's time there as well (GORM keeps a
+	// non-zero updated_at on create)
+	if updatedAt, ok := nodeHistoryUpdatedAt(lnClientTransaction); ok {
+		dbTransaction.UpdatedAt = updatedAt
+	}
+}
+
+// nodeHistoryUpdatedAt returns the time an imported transaction should carry
+// as updated_at: the node's settled time, or the node's created time when the
+// node reports no settled time.
+func nodeHistoryUpdatedAt(lnClientTransaction *lnclient.Transaction) (time.Time, bool) {
+	if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+		return time.Unix(*lnClientTransaction.SettledAt, 0), true
+	}
+	if lnClientTransaction.CreatedAt > 0 {
+		return time.Unix(lnClientTransaction.CreatedAt, 0), true
+	}
+	return time.Time{}, false
+}
+
+// importedUpdatedAtTolerance is how much later than the settlement a settled
+// transaction's updated_at may be before it is treated as the time of a later
+// import rather than the settlement itself.
+const importedUpdatedAtTolerance = time.Minute
+
+// nodeTimePrecision is the precision of the timestamps reported by the node.
+const nodeTimePrecision = time.Second
+
+// correctImportedTransactionTimes fixes the dates of a settled transaction
+// that was imported with the import time instead of the node's time. A
+// transaction recorded by this hub is always created before (or when) the
+// node records the payment, so a stored created_at later than the node's
+// created_at means the row was imported afterwards. Only such rows change.
+func (svc *transactionsService) correctImportedTransactionTimes(dbTransaction *db.Transaction, lnClientTransaction *lnclient.Transaction) {
+	if dbTransaction.ID == 0 || lnClientTransaction.CreatedAt <= 0 {
+		return
+	}
+	if !svc.usesGreenlightBackend() {
+		return
+	}
+	var current db.Transaction
+	result := svc.db.Limit(1).Find(&current, dbTransaction.ID)
+	if result.Error != nil || result.RowsAffected == 0 || current.State != constants.TRANSACTION_STATE_SETTLED {
+		return
+	}
+	nodeCreatedAt := time.Unix(lnClientTransaction.CreatedAt, 0)
+	updates := map[string]interface{}{}
+	// node times have one-second precision, while a row recorded by this hub
+	// keeps fractions of a second, so allow one second before treating a
+	// later created_at as the time of an import
+	if current.CreatedAt.After(nodeCreatedAt.Add(nodeTimePrecision)) {
+		// imported with the import time: restore the node's dates
+		updates["created_at"] = nodeCreatedAt
+		if lnClientTransaction.SettledAt != nil && *lnClientTransaction.SettledAt > 0 {
+			updates["settled_at"] = time.Unix(*lnClientTransaction.SettledAt, 0)
+		}
+		if updatedAt, ok := nodeHistoryUpdatedAt(lnClientTransaction); ok {
+			updates["updated_at"] = updatedAt
+		}
+	} else if updatedAt, ok := importedUpdatedAtToCorrect(&current, lnClientTransaction); ok {
+		// dates already correct, but updated_at is still the import time
+		updates["updated_at"] = updatedAt
+	}
+	if len(updates) == 0 {
+		return
+	}
+	if err := svc.db.Model(&db.Transaction{}).Where("id = ?", current.ID).UpdateColumns(updates).Error; err != nil {
+		logger.Logger.WithField("payment_hash", current.PaymentHash).WithError(err).Error("Failed to correct imported transaction times")
+		return
+	}
+	logger.Logger.WithFields(logrus.Fields{
+		"payment_hash": current.PaymentHash,
+		"type":         current.Type,
+	}).Info("Corrected imported transaction times")
+}
+
+// importedUpdatedAtToCorrect returns the node's time for updated_at when a
+// settled transaction already has the node's dates but its updated_at is
+// still the time it was imported or corrected.
+//
+// This is safe for transactions recorded by this hub: the hub settles a
+// transaction by writing settled_at and updated_at in the same update, both
+// with its own clock, even when it learns about the settlement late (for
+// example at startup after being offline). Such a row therefore has
+// updated_at within moments of settled_at. An imported row keeps the import
+// time in updated_at while settled_at holds the node's settlement time, so
+// its updated_at is later than both by far more than the tolerance. Rows
+// whose updated_at is earlier than the settlement (for example an expired
+// invoice settled afterwards without bumping updated_at) are left alone.
+func importedUpdatedAtToCorrect(current *db.Transaction, lnClientTransaction *lnclient.Transaction) (time.Time, bool) {
+	updatedAt, ok := nodeHistoryUpdatedAt(lnClientTransaction)
+	if !ok || current.SettledAt == nil {
+		return time.Time{}, false
+	}
+	if current.UpdatedAt.After(updatedAt.Add(importedUpdatedAtTolerance)) &&
+		current.UpdatedAt.After(current.SettledAt.Add(importedUpdatedAtTolerance)) {
+		return updatedAt, true
+	}
+	return time.Time{}, false
 }
