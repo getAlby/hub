@@ -191,6 +191,7 @@ func (g *GreenlightService) PayOfferSync(ctx context.Context, offer string, amou
 	if payerNote != "" {
 		xpayReq.PayerNote = &payerNote
 	}
+	lnclient.NotifyOfferPaymentHash(ctx, paymentHashHex)
 	xpayResp, err := g.client.Xpay(ctx, xpayReq)
 	if err != nil {
 		tp := &trackedPayment{

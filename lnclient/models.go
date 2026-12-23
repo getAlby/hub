@@ -263,6 +263,25 @@ var ErrUnknownCustomNodeCommand = errors.New("unknown custom node command")
 // of LNClient, so the other backends need no changes: callers check for it
 // with a type assertion, and a backend that does not implement it keeps the
 // upstream behaviour.
+// offerPaymentHashCallbackKey stores an optional callback in context so a
+// Bolt12OfferPayer can report the fetched invoice's payment hash before
+// sending the payment (e.g. before xpay). Persisting the hash early ensures
+// a hub crash mid-payment still reconciles cleanly on restart.
+type offerPaymentHashCallbackKey struct{}
+
+// WithOfferPaymentHashCallback attaches a callback invoked with the fetched
+// BOLT12 invoice's payment hash before the payment RPC is sent.
+func WithOfferPaymentHashCallback(ctx context.Context, fn func(paymentHash string)) context.Context {
+	return context.WithValue(ctx, offerPaymentHashCallbackKey{}, fn)
+}
+
+// NotifyOfferPaymentHash invokes any callback attached via WithOfferPaymentHashCallback.
+func NotifyOfferPaymentHash(ctx context.Context, paymentHash string) {
+	if fn, ok := ctx.Value(offerPaymentHashCallbackKey{}).(func(string)); ok && fn != nil && paymentHash != "" {
+		fn(paymentHash)
+	}
+}
+
 type Bolt12OfferPayer interface {
 	// DecodeOffer decodes a BOLT12 offer.
 	DecodeOffer(ctx context.Context, offer string) (*OfferInfo, error)

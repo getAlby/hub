@@ -12,6 +12,7 @@ import (
 
 	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/db"
+	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
 	"github.com/getAlby/hub/tests"
 )
@@ -151,6 +152,7 @@ type offerMockLn struct {
 	MockOfferInfo     *lnclient.OfferInfo
 	PayOfferResponses []*lnclient.PayOfferResponse
 	PayOfferErrors    []error
+	OnBeforePay       func(ctx context.Context)
 }
 
 func newOfferMockLn(mockLn *tests.MockLn) *offerMockLn {
@@ -165,6 +167,9 @@ func (m *offerMockLn) DecodeOffer(ctx context.Context, offer string) (*lnclient.
 }
 
 func (m *offerMockLn) PayOfferSync(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*lnclient.PayOfferResponse, error) {
+	if m.OnBeforePay != nil {
+		m.OnBeforePay(ctx)
+	}
 	if len(m.PayOfferResponses) > 0 {
 		response := m.PayOfferResponses[0]
 		var err error
@@ -200,4 +205,56 @@ func TestSendPaymentSync_Bolt12OfferWithoutCapabilityUsesUpstreamPath(t *testing
 	var count int64
 	require.NoError(t, svc.DB.Model(&db.Transaction{}).Count(&count).Error)
 	assert.Equal(t, int64(0), count)
+}
+
+// TestSendPaymentSync_Bolt12OfferPersistsHashBeforeXpay proves that the
+// pending DB row already has its payment_hash before Xpay finishes, so a
+// hub crash/restart mid-Xpay reconciles the original pending row cleanly
+// without orphaning it or creating a duplicate settled row.
+func TestSendPaymentSync_Bolt12OfferPersistsHashBeforeXpay(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	mockLn := newOfferMockLn(svc.LNClient.(*tests.MockLn))
+	amountMsat := uint64(100_000)
+	mockLn.MockOfferInfo = &lnclient.OfferInfo{
+		AmountMsat:  &amountMsat,
+		Description: "crash-safe offer",
+	}
+	hash := strings.Repeat("aa", 32)
+	mockLn.OnBeforePay = func(ctx context.Context) {
+		lnclient.NotifyOfferPaymentHash(ctx, hash)
+		// Verify DB already has the payment_hash BEFORE PayOfferSync returns:
+		var stored db.Transaction
+		require.NoError(t, svc.DB.First(&stored).Error)
+		assert.Equal(t, constants.TRANSACTION_STATE_PENDING, stored.State)
+		assert.Equal(t, hash, stored.PaymentHash)
+	}
+	mockLn.PayOfferResponses = []*lnclient.PayOfferResponse{{PaymentHash: hash}}
+	mockLn.PayOfferErrors = []error{lnclient.ErrPaymentPending}
+
+	txSvc := NewTransactionsService(svc.DB, svc.EventPublisher)
+	_, err = txSvc.SendPaymentSync("lno1crashsafe", nil, nil, mockLn, nil, nil)
+	require.ErrorIs(t, err, lnclient.ErrPaymentPending)
+
+	// Reconciler settles by hash: must update the existing pending row (1 row total, 0 pending).
+	txSvc.ConsumeEvent(t.Context(), &events.Event{
+		Event: "nwc_lnclient_payment_sent",
+		Properties: &lnclient.Transaction{
+			Type:        "outgoing",
+			Invoice:     "lni1fetched",
+			PaymentHash: hash,
+			Preimage:    strings.Repeat("11", 32),
+			AmountMsat:  100_000,
+		},
+	}, nil)
+
+	var total, pending, settled int64
+	require.NoError(t, svc.DB.Model(&db.Transaction{}).Count(&total).Error)
+	require.NoError(t, svc.DB.Model(&db.Transaction{}).Where("state = ?", constants.TRANSACTION_STATE_PENDING).Count(&pending).Error)
+	require.NoError(t, svc.DB.Model(&db.Transaction{}).Where("state = ?", constants.TRANSACTION_STATE_SETTLED).Count(&settled).Error)
+	assert.Equal(t, int64(1), total)
+	assert.Equal(t, int64(0), pending)
+	assert.Equal(t, int64(1), settled)
 }

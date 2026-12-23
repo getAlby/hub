@@ -630,7 +630,14 @@ func (svc *transactionsService) PayOfferSync(ctx context.Context, offer string, 
 	if !ok {
 		return nil, errors.New("paying BOLT12 offers is not supported by this LN backend")
 	}
-	response, err := offerPayer.PayOfferSync(ctx, offer, amountMsat, payerNote)
+	payCtx := lnclient.WithOfferPaymentHashCallback(ctx, func(paymentHash string) {
+		if updateErr := svc.db.Model(&dbTransaction).Update("payment_hash", paymentHash).Error; updateErr != nil {
+			logger.Logger.WithField("offer", offer).WithError(updateErr).Error("Failed to persist pending BOLT12 payment hash before pay")
+		} else {
+			dbTransaction.PaymentHash = paymentHash
+		}
+	})
+	response, err := offerPayer.PayOfferSync(payCtx, offer, amountMsat, payerNote)
 	if err != nil {
 		if response != nil && response.PaymentHash != "" {
 			if updateErr := svc.db.Model(&dbTransaction).Update("payment_hash", response.PaymentHash).Error; updateErr != nil {
