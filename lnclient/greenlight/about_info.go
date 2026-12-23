@@ -3,7 +3,9 @@ package greenlight
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,14 +19,20 @@ import (
 // answers here means the About page can show the same shape for every backend
 // without hardcoding a backend type in the API layer.
 //
-// gl-plugin records the LSP it selected in the node datastore:
-// ["lsps","client",<lsp_pubkey>]. Read that and pair it with the peer's
-// netaddr, so Greenlight shows the same pubkey@host:port source as LDK
-// instead of a generic label. When no LSP has been selected yet, or the
-// datastore is unavailable, fall back to the honest generic label.
+// The About page expects pubkey@host:port, like LDK returns. It splits on "@"
+// to link the pubkey to mempool and prints the whole value below. A value
+// without "@" is printed as plain text, twice. So this never returns a label:
+// it returns pubkey@host:port, or "" when no LSP is known, which hides the
+// entry.
+//
+// Where the LSP comes from, in order:
+//  1. GREENLIGHT_LSPS2_LSP_ID, when the operator pins the LSP.
+//  2. ["lsps","client",<lsp>], written by the hub-side LSPS2 client. It is
+//     removed again once the JIT invoice settles, so it is often absent.
+//  3. ["gl","jit_channels",<label>], written by gl-plugin for every JIT
+//     invoice it negotiates (LspInvoice). It records the lsp_id and stays.
 const (
-	greenlightLiquiditySource = "Greenlight plugin-selected LSP"
-	lsps2SourceLookupTimeout  = 3 * time.Second
+	lsps2SourceLookupTimeout = 3 * time.Second
 )
 
 // NOTE: the chain data source is intentionally NOT provided here.
@@ -36,7 +44,7 @@ const (
 // GetLiquiditySourceLsps2 implements the api.lsps2SourceProvider capability.
 func (g *GreenlightService) GetLiquiditySourceLsps2() string {
 	if g.client == nil {
-		return greenlightLiquiditySource
+		return ""
 	}
 	if g.config.Lsps2LspNodeId != "" {
 		return g.lsps2SourceForPubkey(g.config.Lsps2LspNodeId)
@@ -45,39 +53,85 @@ func (g *GreenlightService) GetLiquiditySourceLsps2() string {
 	ctx, cancel := context.WithTimeout(g.ctx, lsps2SourceLookupTimeout)
 	defer cancel()
 
+	if pubkey := g.lspFromApprovals(ctx); pubkey != "" {
+		return g.lsps2SourceForPubkey(pubkey)
+	}
+	if pubkey := g.lspFromPluginJitRecords(ctx); pubkey != "" {
+		return g.lsps2SourceForPubkey(pubkey)
+	}
+	return ""
+}
+
+// lspFromApprovals returns the LSP recorded in ["lsps","client",<pubkey>], or "".
+func (g *GreenlightService) lspFromApprovals(ctx context.Context) string {
 	// ListDatastore returns the child records when the key is a prefix.
-	// The plugin writes one ["lsps","client",<pubkey>] entry per selected LSP.
 	resp, err := g.client.ListDatastore(ctx, &clngrpc.ListdatastoreRequest{
 		Key: []string{"lsps", "client"},
 	})
 	if err != nil {
-		return greenlightLiquiditySource
+		return ""
 	}
-
 	var pubkeys []string
 	for _, entry := range resp.GetDatastore() {
 		if len(entry.GetKey()) != 3 || entry.GetKey()[0] != "lsps" || entry.GetKey()[1] != "client" {
 			continue
 		}
-		pubkey := entry.GetKey()[2]
-		if len(pubkey) == 66 {
+		if pubkey := entry.GetKey()[2]; validPubkeyHex(pubkey) {
 			pubkeys = append(pubkeys, pubkey)
 		}
 	}
 	if len(pubkeys) == 0 {
-		return greenlightLiquiditySource
+		return ""
 	}
 	sort.Strings(pubkeys) // deterministic when more than one historical LSP exists
-	return g.lsps2SourceForPubkey(pubkeys[0])
+	return pubkeys[0]
 }
 
-// lsps2SourceForPubkey returns pubkey@host:port when the selected LSP is a
-// connected peer, otherwise the pubkey alone. The About page links the pubkey
-// to mempool; including the address makes it match the LDK display.
+// lspFromPluginJitRecords returns the LSP of the most recent JIT invoice that
+// gl-plugin negotiated, or "".
+func (g *GreenlightService) lspFromPluginJitRecords(ctx context.Context) string {
+	resp, err := g.client.ListDatastore(ctx, &clngrpc.ListdatastoreRequest{
+		Key: []string{"gl", "jit_channels"},
+	})
+	if err != nil {
+		return ""
+	}
+	best, bestGen := "", uint64(0)
+	for _, entry := range resp.GetDatastore() {
+		key := entry.GetKey()
+		if len(key) != 3 || key[0] != "gl" || key[1] != "jit_channels" {
+			continue
+		}
+		var meta struct {
+			LspID string `json:"lsp_id"`
+		}
+		if json.Unmarshal([]byte(entry.GetString_()), &meta) != nil || !validPubkeyHex(meta.LspID) {
+			continue
+		}
+		gen := entry.GetGeneration()
+		if best == "" || gen > bestGen || (gen == bestGen && meta.LspID < best) {
+			best, bestGen = strings.ToLower(meta.LspID), gen
+		}
+	}
+	return best
+}
+
+func validPubkeyHex(s string) bool {
+	if len(s) != 66 {
+		return false
+	}
+	_, err := decodePubkey(s)
+	return err == nil
+}
+
+// lsps2SourceForPubkey returns pubkey@host:port. The address comes from the
+// connected peer, else from the node's gossip data, else from an address the
+// hub remembered for that peer. Without any address it returns the pubkey.
 func (g *GreenlightService) lsps2SourceForPubkey(pubkey string) string {
 	if strings.Contains(pubkey, "@") {
 		return pubkey
 	}
+	pubkey = strings.ToLower(pubkey)
 
 	ctx, cancel := context.WithTimeout(g.ctx, lsps2SourceLookupTimeout)
 	defer cancel()
@@ -90,6 +144,34 @@ func (g *GreenlightService) lsps2SourceForPubkey(pubkey string) string {
 			}
 			if netaddrs := peer.GetNetaddr(); len(netaddrs) > 0 && netaddrs[0] != "" {
 				return pubkey + "@" + netaddrs[0]
+			}
+		}
+	}
+
+	if id, err := decodePubkey(pubkey); err == nil {
+		nodes, err := g.client.ListNodes(ctx, &clngrpc.ListnodesRequest{Id: id})
+		if err == nil {
+			for _, node := range nodes.GetNodes() {
+				if hex.EncodeToString(node.GetNodeid()) != pubkey {
+					continue
+				}
+				for _, a := range node.GetAddresses() {
+					if a.GetAddress() != "" && a.GetPort() != 0 &&
+						(a.GetItemType() == clngrpc.ListnodesNodesAddresses_IPV4 || a.GetItemType() == clngrpc.ListnodesNodesAddresses_IPV6) {
+						return pubkey + "@" + a.GetAddress() + ":" + strconv.FormatUint(uint64(a.GetPort()), 10)
+					}
+				}
+			}
+		}
+	}
+
+	if addr := g.peerAddress(pubkey); addr != "" {
+		return pubkey + "@" + addr
+	}
+	if st, _ := g.loadChannelState(); st != nil {
+		for _, rec := range st.Channels {
+			if strings.EqualFold(rec.PeerId, pubkey) && rec.PeerAddress != "" {
+				return pubkey + "@" + rec.PeerAddress
 			}
 		}
 	}

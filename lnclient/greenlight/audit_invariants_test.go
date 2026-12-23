@@ -155,8 +155,8 @@ func TestModelCheck_ReconcilerStateMachine(t *testing.T) {
 // the node gRPC client is initialized.
 func TestRegression_c0a852b_GetLiquiditySourceLsps2NilClient(t *testing.T) {
 	svc := &GreenlightService{}
-	if got := svc.GetLiquiditySourceLsps2(); got != greenlightLiquiditySource {
-		t.Fatalf("got %q, want %q", got, greenlightLiquiditySource)
+	if got := svc.GetLiquiditySourceLsps2(); got != "" {
+		t.Fatalf("got %q, want empty", got)
 	}
 }
 

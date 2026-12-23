@@ -1421,6 +1421,47 @@ func toApiPendingBalanceDetails(details []lnclient.PendingBalanceDetails) []Pend
 
 // TODO: remove dependency on this endpoint
 func (api *api) RequestMempoolApi(ctx context.Context, endpoint string) (interface{}, error) {
+	result, err := api.requestMempoolApi(ctx, endpoint)
+	if err != nil {
+		if node := api.greenlightNodeDetailsFallback(endpoint); node != nil {
+			return node, nil
+		}
+	}
+	return result, err
+}
+
+// greenlightNodeDetailsFallback answers a mempool node lookup from the
+// Greenlight node's own gossip data when mempool has no answer (unreachable,
+// or the node is not indexed). Only for Greenlight, and only for
+// /v1/lightning/nodes/<pubkey>. Returns nil when there is no alias to show.
+func (api *api) greenlightNodeDetailsFallback(endpoint string) interface{} {
+	const prefix = "/v1/lightning/nodes/"
+	if !strings.HasPrefix(endpoint, prefix) {
+		return nil
+	}
+	pubkey := strings.TrimPrefix(endpoint, prefix)
+	if len(pubkey) != 66 || strings.ContainsAny(pubkey, "/?&#") {
+		return nil
+	}
+	if backendType, _ := api.cfg.Get("LNBackendType", ""); backendType != config.GreenlightBackendType {
+		return nil
+	}
+	lnClient := api.svc.GetLNClient()
+	if lnClient == nil {
+		return nil
+	}
+	provider, ok := lnClient.(interface{ GetNodeAlias(pubkey string) string })
+	if !ok {
+		return nil
+	}
+	alias := provider.GetNodeAlias(pubkey)
+	if alias == "" {
+		return nil
+	}
+	return map[string]interface{}{"public_key": pubkey, "alias": alias}
+}
+
+func (api *api) requestMempoolApi(ctx context.Context, endpoint string) (interface{}, error) {
 	url := api.cfg.GetEnv().MempoolApi + endpoint
 
 	client := http.Client{

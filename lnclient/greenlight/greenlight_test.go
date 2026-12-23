@@ -97,9 +97,10 @@ type mockNode struct {
 	lspInvoiceErr error
 
 	// About-page LSPS2 source lookup controls
-	lspsClients []string // keys under ["lsps","client",...]
-	peerID      []byte   // overrides the ListPeers id
-	peerNetaddr string   // overrides the ListPeers netaddr
+	lspsClients []string        // keys under ["lsps","client",...]
+	jitRecords  []mockJitRecord // gl-plugin records under ["gl","jit_channels",<label>]
+	peerID      []byte          // overrides the ListPeers id
+	peerNetaddr string          // overrides the ListPeers netaddr
 }
 
 func newMockNode() *mockNode {
@@ -627,7 +628,26 @@ func (m *mockNode) ListPeers(ctx context.Context, req *clngrpc.ListpeersRequest)
 	}, nil
 }
 
+type mockJitRecord struct {
+	label string
+	lsp   string
+	gen   uint64
+}
+
 func (m *mockNode) ListDatastore(ctx context.Context, req *clngrpc.ListdatastoreRequest) (*clngrpc.ListdatastoreResponse, error) {
+	if len(req.Key) == 2 && req.Key[0] == "gl" && req.Key[1] == "jit_channels" {
+		var entries []*clngrpc.ListdatastoreDatastore
+		for _, rec := range m.jitRecords {
+			v := "{\"label\":\"" + rec.label + "\",\"lsp_id\":\"" + rec.lsp + "\"}"
+			gen := rec.gen
+			entries = append(entries, &clngrpc.ListdatastoreDatastore{
+				Key:        []string{"gl", "jit_channels", rec.label},
+				String_:    &v,
+				Generation: &gen,
+			})
+		}
+		return &clngrpc.ListdatastoreResponse{Datastore: entries}, nil
+	}
 	if len(req.Key) != 2 || req.Key[0] != "lsps" || req.Key[1] != "client" {
 		return &clngrpc.ListdatastoreResponse{}, nil
 	}
