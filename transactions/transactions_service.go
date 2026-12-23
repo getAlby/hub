@@ -341,11 +341,16 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 
 	payReq = strings.ToLower(payReq)
 	if strings.HasPrefix(payReq, "lno1") {
-		offerInfo, err := lnClient.DecodeOffer(context.Background(), payReq)
-		if err != nil {
-			return nil, err
+		// Only backends with the optional BOLT12 offer capability (Greenlight)
+		// pay offers here. Any other backend falls through to the upstream
+		// path, where the offer is rejected as it is not a BOLT11 invoice.
+		if offerPayer, ok := lnClient.(lnclient.Bolt12OfferPayer); ok {
+			offerInfo, err := offerPayer.DecodeOffer(context.Background(), payReq)
+			if err != nil {
+				return nil, err
+			}
+			return svc.PayOfferSync(context.Background(), payReq, offerInfo, amountMsat, "", metadata, lnClient, appId, requestEventId)
 		}
-		return svc.PayOfferSync(context.Background(), payReq, offerInfo, amountMsat, "", metadata, lnClient, appId, requestEventId)
 	}
 
 	paymentRequest, err := decodepay.Decodepay(payReq)
@@ -621,7 +626,11 @@ func (svc *transactionsService) PayOfferSync(ctx context.Context, offer string, 
 		return nil, err
 	}
 
-	response, err := lnClient.PayOfferSync(ctx, offer, amountMsat, payerNote)
+	offerPayer, ok := lnClient.(lnclient.Bolt12OfferPayer)
+	if !ok {
+		return nil, errors.New("paying BOLT12 offers is not supported by this LN backend")
+	}
+	response, err := offerPayer.PayOfferSync(ctx, offer, amountMsat, payerNote)
 	if err != nil {
 		if response != nil && response.PaymentHash != "" {
 			if updateErr := svc.db.Model(&dbTransaction).Update("payment_hash", response.PaymentHash).Error; updateErr != nil {

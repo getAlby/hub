@@ -812,14 +812,6 @@ func (bs *BarkService) MakeOffer(ctx context.Context, description string) (strin
 	return "", errors.New("not supported")
 }
 
-func (bs *BarkService) DecodeOffer(ctx context.Context, offer string) (*lnclient.OfferInfo, error) {
-	return nil, lnclient.ErrBolt12Unsupported
-}
-
-func (bs *BarkService) PayOfferSync(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*lnclient.PayOfferResponse, error) {
-	return nil, lnclient.ErrBolt12Unsupported
-}
-
 func (bs *BarkService) ListOnchainTransactions(ctx context.Context) ([]lnclient.OnchainTransaction, error) {
 	return nil, errors.ErrUnsupported
 }

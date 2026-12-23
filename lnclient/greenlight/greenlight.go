@@ -465,13 +465,12 @@ func (g *GreenlightService) GetInfo(ctx context.Context) (*lnclient.NodeInfo, er
 	}
 
 	return &lnclient.NodeInfo{
-		Alias:          resp.GetAlias(),
-		Color:          hex.EncodeToString(resp.Color),
-		Pubkey:         hex.EncodeToString(resp.Id),
-		Network:        resp.Network,
-		BlockHeight:    resp.Blockheight,
-		BlockHash:      "",
-		SupportsBolt12: true,
+		Alias:       resp.GetAlias(),
+		Color:       hex.EncodeToString(resp.Color),
+		Pubkey:      hex.EncodeToString(resp.Id),
+		Network:     resp.Network,
+		BlockHeight: resp.Blockheight,
+		BlockHash:   "",
 	}, nil
 }
 

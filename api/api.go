@@ -1554,20 +1554,22 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 		}
 
 		info.Network = nodeInfo.Network
-		// Capabilities are optional: ask the backend through interfaces so
-		// direct LDK and hosted Greenlight expose the same UI data.
-		type chainSourceProvider interface {
-			GetChainDataSource() (string, string)
-		}
-		type lsps2SourceProvider interface {
-			GetLiquiditySourceLsps2() string
-		}
+		if backendType == config.LDKBackendType || backendType == config.GreenlightBackendType {
+			// Capabilities are optional: ask the backend through interfaces so
+			// direct LDK and hosted Greenlight expose the same UI data.
+			type chainSourceProvider interface {
+				GetChainDataSource() (string, string)
+			}
+			type lsps2SourceProvider interface {
+				GetLiquiditySourceLsps2() string
+			}
 
-		if chainSource, ok := lnClient.(chainSourceProvider); ok {
-			info.ChainDataSourceType, info.ChainDataSourceAddress = chainSource.GetChainDataSource()
-		}
-		if lsps2Source, ok := lnClient.(lsps2SourceProvider); ok {
-			info.JitChannelsLiquiditySource = lsps2Source.GetLiquiditySourceLsps2()
+			if chainSource, ok := lnClient.(chainSourceProvider); ok {
+				info.ChainDataSourceType, info.ChainDataSourceAddress = chainSource.GetChainDataSource()
+			}
+			if lsps2Source, ok := lnClient.(lsps2SourceProvider); ok {
+				info.JitChannelsLiquiditySource = lsps2Source.GetLiquiditySourceLsps2()
+			}
 		}
 	}
 
@@ -1581,11 +1583,15 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 func (api *api) GetJitChannelsInfo() (*JitChannelsInfoResponse, error) {
 	info := &JitChannelsInfoResponse{}
 
+	backendType, err := api.cfg.Get("LNBackendType", "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get LN backend type: %w", err)
+	}
 	jitChannelsEnabled, err := api.cfg.Get("JitChannelsEnabled", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT channels enabled setting: %w", err)
 	}
-	if jitChannelsEnabled == "false" {
+	if (backendType != config.LDKBackendType && backendType != config.GreenlightBackendType) || jitChannelsEnabled == "false" {
 		return info, nil
 	}
 

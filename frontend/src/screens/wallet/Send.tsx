@@ -13,11 +13,13 @@ import { LoadingButton } from "src/components/ui/custom/loading-button";
 import { Input } from "src/components/ui/input";
 import { Label } from "src/components/ui/label";
 import { useBalances } from "src/hooks/useBalances";
+import { useInfo } from "src/hooks/useInfo";
 import { useChannels } from "src/hooks/useChannels";
 import { parseBip21 } from "src/utils/parseBip21";
 
 export default function Send() {
   const { data: balances } = useBalances();
+  const { data: info } = useInfo();
   const { data: channels } = useChannels();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -30,22 +32,25 @@ export default function Send() {
     (uri: string) => {
       const bip21 = parseBip21(uri);
       if (bip21.lightning) {
-        const paymentRequest = bip21.lightning
-          .replace(/^lightning:/i, "")
-          .trim();
-        if (/^lni1/i.test(paymentRequest)) {
-          toast.error("BOLT-12 invoices (lni1) are not supported", {
-            description: "Use the BOLT-12 offer (lno1) instead.",
-          });
-          return;
+        if (info?.backendType === "GREENLIGHT") {
+          // BOLT12 offers can be paid from the Send screen on Greenlight only
+          const paymentRequest = bip21.lightning
+            .replace(/^lightning:/i, "")
+            .trim();
+          if (/^lni1/i.test(paymentRequest)) {
+            toast.error("BOLT-12 invoices (lni1) are not supported", {
+              description: "Use the BOLT-12 offer (lno1) instead.",
+            });
+            return;
+          }
+          if (/^lno1/i.test(paymentRequest)) {
+            navigate(`/wallet/send/offer`, {
+              state: { args: { offer: paymentRequest } },
+            });
+            return;
+          }
         }
-        if (/^lno1/i.test(paymentRequest)) {
-          navigate(`/wallet/send/offer`, {
-            state: { args: { offer: paymentRequest } },
-          });
-          return;
-        }
-        const invoice = new Invoice({ pr: paymentRequest });
+        const invoice = new Invoice({ pr: bip21.lightning });
         if (invoice.satoshi === 0) {
           navigate(`/wallet/send/0-amount`, {
             state: { args: { paymentRequest: invoice } },
@@ -69,7 +74,7 @@ export default function Send() {
         },
       });
     },
-    [navigate]
+    [navigate, info?.backendType]
   );
 
   React.useEffect(() => {
@@ -120,23 +125,24 @@ export default function Send() {
         }
       }
 
-      const paymentRequest = recipient.replace(/^lightning:/i, "").trim();
-      if (/^lni1/i.test(paymentRequest)) {
-        toast.error("BOLT-12 invoices (lni1) are not supported", {
-          description: "Use the BOLT-12 offer (lno1) instead.",
-        });
-        return;
-      }
-      if (/^lno1/i.test(paymentRequest)) {
-        navigate(`/wallet/send/offer`, {
-          state: {
-            args: { offer: paymentRequest },
-          },
-        });
-        return;
+      if (info?.backendType === "GREENLIGHT") {
+        // BOLT12 offers can be paid from the Send screen on Greenlight only
+        const paymentRequest = recipient.replace(/^lightning:/i, "").trim();
+        if (/^lni1/i.test(paymentRequest)) {
+          toast.error("BOLT-12 invoices (lni1) are not supported", {
+            description: "Use the BOLT-12 offer (lno1) instead.",
+          });
+          return;
+        }
+        if (/^lno1/i.test(paymentRequest)) {
+          navigate(`/wallet/send/offer`, {
+            state: { args: { offer: paymentRequest } },
+          });
+          return;
+        }
       }
 
-      const invoice = new Invoice({ pr: paymentRequest });
+      const invoice = new Invoice({ pr: recipient });
       if (invoice.satoshi === 0) {
         navigate(`/wallet/send/0-amount`, {
           state: {

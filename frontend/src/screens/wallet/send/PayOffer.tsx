@@ -20,6 +20,7 @@ import {
 import { LinkButton } from "src/components/ui/custom/link-button";
 import { LoadingButton } from "src/components/ui/custom/loading-button";
 import { useBalances } from "src/hooks/useBalances";
+import { useInfo } from "src/hooks/useInfo";
 import PayFromSelect from "src/screens/wallet/send/PayFromSelect";
 import { PayInvoiceRequest, PayInvoiceResponse } from "src/types";
 import { request } from "src/utils/request";
@@ -28,6 +29,7 @@ export default function PayOffer() {
   const { state } = useLocation();
   const navigate = useNavigate();
   const { data: balances } = useBalances();
+  const { data: info } = useInfo();
 
   const offer = state?.args?.offer as string | undefined;
   const [amountSat, setAmountSat] = React.useState("");
@@ -35,11 +37,14 @@ export default function PayOffer() {
   const [isLoading, setLoading] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState("");
 
+  // Paying BOLT12 offers is only available on Greenlight
+  const offersSupported = info?.backendType === "GREENLIGHT";
+
   React.useEffect(() => {
-    if (!offer) {
+    if (!offer || (info && !offersSupported)) {
       navigate("/wallet/send");
     }
-  }, [navigate, offer]);
+  }, [navigate, offer, info, offersSupported]);
 
   const confirmPayment = async () => {
     if (!offer) {
@@ -94,7 +99,7 @@ export default function PayOffer() {
     }
   };
 
-  if (!offer || !balances) {
+  if (!offer || !balances || !info || !offersSupported) {
     return <Loading />;
   }
 

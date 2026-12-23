@@ -686,14 +686,6 @@ func (svc *PhoenixService) MakeOffer(ctx context.Context, description string) (s
 	return "", errors.New("not supported")
 }
 
-func (svc *PhoenixService) DecodeOffer(ctx context.Context, offer string) (*lnclient.OfferInfo, error) {
-	return nil, lnclient.ErrBolt12Unsupported
-}
-
-func (svc *PhoenixService) PayOfferSync(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*lnclient.PayOfferResponse, error) {
-	return nil, lnclient.ErrBolt12Unsupported
-}
-
 func (svc *PhoenixService) ListOnchainTransactions(ctx context.Context) ([]lnclient.OnchainTransaction, error) {
 	return nil, errors.ErrUnsupported
 }

@@ -63,14 +63,16 @@ export function SetupNode() {
                 onClick={() => setSelectedBackupType(item.backendType)}
               >
                 <div className="h-6 w-6">{item.icon}</div>
-                <div className="flex flex-col items-center gap-0.5">
-                  {item.title}
-                  {item.subtitle && (
+                {item.subtitle ? (
+                  <div className="flex flex-col items-center gap-0.5">
+                    {item.title}
                     <span className="text-muted-foreground text-xs">
                       {item.subtitle}
                     </span>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  item.title
+                )}
               </div>
             ))}
         </div>
