@@ -1057,6 +1057,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to mark transaction as settled")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 
 	case "nwc_lnclient_hold_invoice_accepted":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
@@ -1164,6 +1165,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to update transaction")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 	case "nwc_lnclient_payment_failed":
 		paymentFailedAsyncProperties, ok := event.Properties.(*lnclient.PaymentFailedEventProperties)
 		if !ok {
