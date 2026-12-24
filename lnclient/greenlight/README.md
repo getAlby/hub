@@ -29,21 +29,13 @@ also be opened or closed manually. If the platform disappears tomorrow, the
 same 32-byte seed that runs your signer boots a standalone CLN node — no
 vendor lock-in.
 
-## Setup (two paths)
+## Setup
 
-**Product path** — the hub wizard registers a new node from a 12-word mnemonic,
-extracts credentials, and starts the signer under supervision.
-
-**Preconfigured path** — point the hub at existing credentials and a node URI.
-Setting either environment path selects this mode even when the Hub has a
-mnemonic; `GREENLIGHT_CONNECT_ONLY=true` makes the choice explicit:
-
-```sh
-LN_BACKEND_TYPE=GREENLIGHT
-GREENLIGHT_CONNECT_ONLY=true
-GREENLIGHT_CREDS_PATH=/path/to/greenlight-creds
-GREENLIGHT_NODE_URI=gl1<node_id>.nodes.gl.blckstrm.com:443
-```
+The hub setup wizard registers (or recovers) a Greenlight node from a 12-word
+mnemonic, extracts mTLS device credentials, and starts the local `glcli`
+signer under supervision. Set `GREENLIGHT_ENABLED=true` and
+`GREENLIGHT_GLCLI_SHA256` (plus `GL_NOBODY_CRT` and `GL_NOBODY_KEY` when
+registering a new node).
 
 ## Requirements
 

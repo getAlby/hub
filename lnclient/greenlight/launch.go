@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/getAlby/hub/config"
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
-	"github.com/getAlby/hub/logger"
 )
 
 // Env is the Greenlight configuration. It is read here rather than in the
@@ -32,17 +30,6 @@ type Env struct {
 	// reads hsm_secret.
 	GlcliPath   string `envconfig:"GREENLIGHT_GLCLI_PATH"`
 	GlcliSHA256 string `envconfig:"GREENLIGHT_GLCLI_SHA256"`
-	// Connect-only (development) mode, without a mnemonic in the hub.
-	CredsPath     string `envconfig:"GREENLIGHT_CREDS_PATH"`
-	NodeURI       string `envconfig:"GREENLIGHT_NODE_URI"`
-	ServerName    string `envconfig:"GREENLIGHT_SERVER_NAME"`
-	SignerDataDir string `envconfig:"GREENLIGHT_SIGNER_DATA_DIR"`
-	// ConnectOnly selects the preconfigured path even when the Hub has a
-	// mnemonic (shared key initialization creates one during setup). Without
-	// it, existing GREENLIGHT_CREDS_PATH/GREENLIGHT_NODE_URI also select the
-	// preconfigured path; product provisioning remains the default for a
-	// mnemonic-only setup.
-	ConnectOnly bool `envconfig:"GREENLIGHT_CONNECT_ONLY"`
 	// LSPS2 JIT channel limits (see Config).
 	JitMaxFeeSat               uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_SAT"`
 	JitMaxFeePercent           uint64 `envconfig:"GREENLIGHT_JIT_MAX_FEE_PERCENT"`
@@ -89,80 +76,56 @@ func Launch(ctx context.Context, cfg config.Config, eventPublisher events.EventP
 		return nil, err
 	}
 
-	workdir := filepath.Join(cfg.GetEnv().Workdir, "greenlight")
 	mnemonic, _ := cfg.Get("Mnemonic", encryptionKey)
-	product := useProductProvisioning(mnemonic, env)
-	signerDir := workdir
-	if !product && env.SignerDataDir != "" {
-		signerDir = env.SignerDataDir
+	if strings.TrimSpace(mnemonic) == "" {
+		return nil, errors.New("greenlight requires a 12-word mnemonic from setup")
 	}
-	credsPath, _ := cfg.Get("GreenlightCredsPath", encryptionKey)
-	nodeURI, _ := cfg.Get("GreenlightNodeURI", encryptionKey)
-	if !product {
-		if credsPath == "" {
-			credsPath = env.CredsPath
-		}
-		if nodeURI == "" {
-			nodeURI = env.NodeURI
-		}
+	if strings.TrimSpace(env.GlcliSHA256) == "" {
+		return nil, errors.New("greenlight: GREENLIGHT_GLCLI_SHA256 is required")
 	}
 
-	var signer *GreenlightSignerService
-	if product {
-		if strings.TrimSpace(env.GlcliSHA256) == "" {
-			return nil, errors.New("greenlight: GREENLIGHT_GLCLI_SHA256 is required")
-		}
-		crt, key := env.NobodyCrt, env.NobodyKey
-		var certCleanup func()
-		if strings.Contains(crt, "-----BEGIN CERTIFICATE-----") && strings.Contains(key, "PRIVATE KEY") {
-			crt, key, certCleanup, err = MaterializeDeveloperCert(workdir, crt, key)
-			if err != nil {
-				return nil, fmt.Errorf("materialize greenlight developer cert: %w", err)
-			}
-		}
-		dir, uri, err := EnsureProvisioned(ctx, ProvisionOptions{
-			DataDir:        signerDir,
-			Network:        glNet,
-			GlcliPath:      env.GlcliPath,
-			NobodyCrt:      crt,
-			NobodyKey:      key,
-			Mnemonic:       mnemonic,
-			ExpectedSHA256: env.GlcliSHA256,
-		})
-		if certCleanup != nil {
-			certCleanup()
-		}
+	workdir := filepath.Join(cfg.GetEnv().Workdir, "greenlight")
+	nodeURI, _ := cfg.Get("GreenlightNodeURI", encryptionKey)
+
+	crt, key := env.NobodyCrt, env.NobodyKey
+	var certCleanup func()
+	if strings.Contains(crt, "-----BEGIN CERTIFICATE-----") && strings.Contains(key, "PRIVATE KEY") {
+		crt, key, certCleanup, err = MaterializeDeveloperCert(workdir, crt, key)
 		if err != nil {
-			return nil, fmt.Errorf("greenlight provision: %w", err)
+			return nil, fmt.Errorf("materialize greenlight developer cert: %w", err)
 		}
-		credsPath = dir
-		if nodeURI == "" {
-			nodeURI = uri
-		}
-		_ = cfg.SetUpdate("GreenlightCredsPath", credsPath, "")
-		_ = cfg.SetUpdate("GreenlightNodeURI", nodeURI, "")
-		if signer, err = startSigner(ctx, signerDir, glNet, env, eventPublisher); err != nil {
-			return nil, errors.Join(err, stopSigner(signer, signerDir, env.GlcliPath, true))
-		}
-	} else {
-		if credsPath == "" || nodeURI == "" {
-			return nil, errors.New("greenlight requires a mnemonic (setup) or GREENLIGHT_CREDS_PATH and GREENLIGHT_NODE_URI")
-		}
-		if _, statErr := os.Stat(filepath.Join(signerDir, "hsm_secret")); statErr == nil {
-			if signer, err = startSigner(ctx, signerDir, glNet, env, eventPublisher); err != nil {
-				return nil, errors.Join(err, stopSigner(signer, signerDir, env.GlcliPath, false))
-			}
-		} else {
-			logger.Logger.Info("No hsm_secret in the greenlight signer dir; assuming an external signer")
-		}
+	}
+	credsPath, uri, err := EnsureProvisioned(ctx, ProvisionOptions{
+		DataDir:        workdir,
+		Network:        glNet,
+		GlcliPath:      env.GlcliPath,
+		NobodyCrt:      crt,
+		NobodyKey:      key,
+		Mnemonic:       mnemonic,
+		ExpectedSHA256: env.GlcliSHA256,
+	})
+	if certCleanup != nil {
+		certCleanup()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("greenlight provision: %w", err)
+	}
+	if nodeURI == "" {
+		nodeURI = uri
+	}
+	_ = cfg.SetUpdate("GreenlightCredsPath", credsPath, "")
+	_ = cfg.SetUpdate("GreenlightNodeURI", nodeURI, "")
+
+	signer, err := startSigner(ctx, workdir, glNet, env, eventPublisher)
+	if err != nil {
+		return nil, errors.Join(err, stopSigner(signer, workdir, env.GlcliPath))
 	}
 
 	c := Config{
 		CredsPath:                  credsPath,
 		NodeURI:                    nodeURI,
-		ServerName:                 env.ServerName,
 		Network:                    glNet,
-		SignerDataDir:              signerDir,
+		SignerDataDir:              workdir,
 		RefuseJitAfterLspViolation: env.RefuseJitAfterLspViolation,
 		JitMaxFeePercent:           env.JitMaxFeePercent,
 		Lsps2LspNodeId:             env.Lsps2LspNodeId,
@@ -174,30 +137,15 @@ func Launch(ctx context.Context, cfg config.Config, eventPublisher events.EventP
 			v, _ := cfg.Get("JitChannelsEnabled", "")
 			return v != "false"
 		},
-	}
-	if signer != nil {
-		c.SignerStatusProvider = signer.Status
-		c.OnShutdown = func() error { return stopSigner(signer, signerDir, env.GlcliPath, product) }
+		SignerStatusProvider: signer.Status,
+		OnShutdown:           func() error { return stopSigner(signer, workdir, env.GlcliPath) },
 	}
 	svc, err := NewGreenlightService(ctx, eventPublisher, workdir, c)
 	if err != nil {
-		if c.OnShutdown != nil {
-			err = errors.Join(err, c.OnShutdown())
-		}
+		err = errors.Join(err, c.OnShutdown())
 		return nil, err
 	}
 	return svc, nil
-}
-
-// useProductProvisioning decides whether Launch should register/recover a
-// node from the Hub mnemonic. Existing connect credentials take precedence:
-// setup creates a mnemonic even in the preconfigured path, so mnemonic
-// presence alone is not a safe mode selector.
-func useProductProvisioning(mnemonic string, env Env) bool {
-	if mnemonic == "" {
-		return false
-	}
-	return !env.ConnectOnly && env.CredsPath == "" && env.NodeURI == ""
 }
 
 func startSigner(ctx context.Context, dir, network string, env Env, pub events.EventPublisher) (*GreenlightSignerService, error) {
@@ -215,10 +163,10 @@ func startSigner(ctx context.Context, dir, network string, env Env, pub events.E
 	return s, nil
 }
 
-// stopSigner stops the supervised signer and any orphan for the same data
-// dir. With shred, the seed file is removed: the hub re-derives it from the
-// encrypted mnemonic on the next unlock.
-func stopSigner(s *GreenlightSignerService, dir, glcliPath string, shred bool) error {
+// stopSigner stops the supervised signer, reaps any orphan for the same data
+// dir, and shreds the seed file (the hub re-derives it from the encrypted
+// mnemonic on the next unlock).
+func stopSigner(s *GreenlightSignerService, dir, glcliPath string) error {
 	var errs []error
 	if s != nil {
 		errs = append(errs, s.StopProcess())
@@ -226,9 +174,7 @@ func stopSigner(s *GreenlightSignerService, dir, glcliPath string, shred bool) e
 	if err := reapGreenlightSigner(dir, glcliPath); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	if shred {
-		errs = append(errs, ShredSeedFile(dir))
-	}
+	errs = append(errs, ShredSeedFile(dir))
 	return errors.Join(errs...)
 }
 

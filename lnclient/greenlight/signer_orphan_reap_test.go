@@ -182,7 +182,7 @@ func TestStopDoesNotShredWhenOrphanUnverified(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH"), true); err == nil {
+	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH")); err == nil {
 		t.Fatal("unverified orphan must fail cleanup")
 	}
 	if _, err := os.Stat(seed); err != nil {
@@ -206,7 +206,7 @@ func TestCleanupMalformedPidWithLiveOrphanFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH"), true); err == nil {
+	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH")); err == nil {
 		t.Fatal("a malformed pid file must not prove the orphan is gone")
 	}
 	if _, err := os.Stat(seed); err != nil {
@@ -229,7 +229,7 @@ func TestCleanupMalformedPidWithoutOrphanSucceeds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH"), true); err != nil {
+	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH")); err != nil {
 		t.Fatalf("cleanup with a proven-absent orphan failed: %v", err)
 	}
 	if _, err := os.Stat(seed); !os.IsNotExist(err) {
@@ -252,7 +252,7 @@ func TestCleanupFindsOrphanWithoutPidFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH"), true); err != nil {
+	if err := stopSigner(nil, dataDir, os.Getenv("GREENLIGHT_GLCLI_PATH")); err != nil {
 		t.Fatalf("cleanup did not find the orphan without a pid file: %v", err)
 	}
 	select {
