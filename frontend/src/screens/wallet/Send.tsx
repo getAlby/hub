@@ -28,28 +28,34 @@ export default function Send() {
   const [isLoading, setLoading] = React.useState(false);
   const [showSwapAlert, setShowSwapAlert] = React.useState(false);
 
+  const tryHandleGreenlightBolt12 = React.useCallback(
+    (raw: string): boolean => {
+      if (info?.backendType !== "GREENLIGHT") {
+        return false;
+      }
+      const paymentRequest = raw.replace(/^lightning:/i, "").trim();
+      if (/^lni1/i.test(paymentRequest)) {
+        toast.error("BOLT-12 invoices (lni1) are not supported", {
+          description: "Use the BOLT-12 offer (lno1) instead.",
+        });
+        return true;
+      }
+      if (/^lno1/i.test(paymentRequest)) {
+        navigate(`/wallet/send/offer`, {
+          state: { args: { offer: paymentRequest } },
+        });
+        return true;
+      }
+      return false;
+    },
+    [info?.backendType, navigate]
+  );
+
   const handleBip21 = React.useCallback(
     (uri: string) => {
       const bip21 = parseBip21(uri);
       if (bip21.lightning) {
-        if (info?.backendType === "GREENLIGHT") {
-          // BOLT12 offers can be paid from the Send screen on Greenlight only
-          const paymentRequest = bip21.lightning
-            .replace(/^lightning:/i, "")
-            .trim();
-          if (/^lni1/i.test(paymentRequest)) {
-            toast.error("BOLT-12 invoices (lni1) are not supported", {
-              description: "Use the BOLT-12 offer (lno1) instead.",
-            });
-            return;
-          }
-          if (/^lno1/i.test(paymentRequest)) {
-            navigate(`/wallet/send/offer`, {
-              state: { args: { offer: paymentRequest } },
-            });
-            return;
-          }
-        }
+        if (tryHandleGreenlightBolt12(bip21.lightning)) return;
         const invoice = new Invoice({ pr: bip21.lightning });
         if (invoice.satoshi === 0) {
           navigate(`/wallet/send/0-amount`, {
@@ -74,7 +80,7 @@ export default function Send() {
         },
       });
     },
-    [navigate, info?.backendType]
+    [navigate, tryHandleGreenlightBolt12]
   );
 
   React.useEffect(() => {
@@ -125,22 +131,7 @@ export default function Send() {
         }
       }
 
-      if (info?.backendType === "GREENLIGHT") {
-        // BOLT12 offers can be paid from the Send screen on Greenlight only
-        const paymentRequest = recipient.replace(/^lightning:/i, "").trim();
-        if (/^lni1/i.test(paymentRequest)) {
-          toast.error("BOLT-12 invoices (lni1) are not supported", {
-            description: "Use the BOLT-12 offer (lno1) instead.",
-          });
-          return;
-        }
-        if (/^lno1/i.test(paymentRequest)) {
-          navigate(`/wallet/send/offer`, {
-            state: { args: { offer: paymentRequest } },
-          });
-          return;
-        }
-      }
+      if (tryHandleGreenlightBolt12(recipient)) return;
 
       const invoice = new Invoice({ pr: recipient });
       if (invoice.satoshi === 0) {

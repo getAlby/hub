@@ -166,6 +166,8 @@ func (rawCodec) Marshal(v interface{}) ([]byte, error) {
 	switch m := v.(type) {
 	case []byte:
 		return m, nil
+	case *[]byte:
+		return *m, nil
 	case *rawBytesMessage:
 		return m.data, nil
 	case *emptyMessage:
@@ -184,6 +186,9 @@ func (rawCodec) Unmarshal(data []byte, v interface{}) error {
 	switch m := v.(type) {
 	case rawDecodable:
 		return m.decode(data)
+	case *[]byte:
+		*m = append([]byte(nil), data...)
+		return nil
 	case *rawBytesMessage:
 		m.data = append([]byte(nil), data...)
 		return nil

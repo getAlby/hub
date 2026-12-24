@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/getAlby/hub/lnclient/cln"
 	"github.com/getAlby/hub/lnclient/cln/clngrpc"
 )
 
@@ -36,14 +37,6 @@ import (
 
 const lspsCustomMsgType = 37913
 
-type lspsStreamCodec struct{}
-
-func (lspsStreamCodec) Name() string                  { return "proto" }
-func (lspsStreamCodec) Marshal(v any) ([]byte, error) { return *(v.(*[]byte)), nil }
-func (lspsStreamCodec) Unmarshal(b []byte, v any) error {
-	*(v.(*[]byte)) = append([]byte(nil), b...)
-	return nil
-}
 
 var lspsReqID atomic.Uint64
 
@@ -54,7 +47,7 @@ func (g *GreenlightService) lspsCall(ctx context.Context, lsp []byte, method str
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stream, err := g.conn.NewStream(cctx, &grpc.StreamDesc{ServerStreams: true}, "/greenlight.Node/StreamCustommsg", grpc.ForceCodec(lspsStreamCodec{}))
+	stream, err := g.conn.NewStream(cctx, &grpc.StreamDesc{ServerStreams: true}, "/greenlight.Node/StreamCustommsg", grpc.ForceCodec(rawCodec{}))
 	if err != nil {
 		return err
 	}
@@ -251,7 +244,7 @@ func (g *GreenlightService) lsps2ClientInvoice(ctx context.Context, lspHex strin
 		expiry = 3600
 	}
 
-	preimage, err := GeneratePreimage()
+	preimage, err := cln.GeneratePreimage()
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,6 @@ package greenlight
 
 import (
 	"context"
-	crand "crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -33,6 +32,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
+	"github.com/getAlby/hub/lnclient/cln"
 	"github.com/getAlby/hub/lnclient/cln/clngrpc"
 	"github.com/getAlby/hub/logger"
 	"github.com/getAlby/hub/nip47/models"
@@ -542,7 +542,7 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 			Value: &clngrpc.AmountOrAny_Any{Any: true}}
 	}
 
-	preimage, err := GeneratePreimage()
+	preimage, err := cln.GeneratePreimage()
 	if err != nil {
 		return nil, err
 	}
@@ -2046,16 +2046,6 @@ func (g *GreenlightService) clnInvoiceToTransaction(ctx context.Context, invoice
 	return transaction, nil
 }
 
-func GeneratePreimage() ([]byte, error) {
-	preimage := make([]byte, 32)
-
-	_, err := crand.Read(preimage[:])
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate preimage: %w", err)
-	}
-
-	return preimage, nil
-}
 
 // --- helpers ported from the CLN backend (same wire surface) ---
 
