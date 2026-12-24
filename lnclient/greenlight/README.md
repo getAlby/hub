@@ -130,8 +130,6 @@ end, but it is not included in this branch. Greenlight's own `glcli scheduler ex
 (channels stay open) is documented upstream but untested: the regtest
 testserver does not implement it.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) covers the integration design.
-[GREENLIGHT_PROJECT.md](../../docs/greenlight/GREENLIGHT_PROJECT.md) covers the project, verification, and open questions.
 
 
 ## Channel management
