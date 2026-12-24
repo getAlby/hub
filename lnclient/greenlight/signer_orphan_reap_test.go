@@ -119,7 +119,7 @@ func mustPid(t *testing.T, dataDir string) int {
 
 func TestStoppedSignerStatus(t *testing.T) {
 	signer := NewGreenlightSignerService()
-	if err := signer.StopWithError(); err != nil {
+	if err := signer.StopProcess(); err != nil {
 		t.Fatalf("stop failed: %v", err)
 	}
 	if status := signer.Status(); status.Running {
@@ -144,7 +144,7 @@ func TestSignerStatusConcurrentWithStop(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_ = signer.StopWithError()
+		_ = signer.StopProcess()
 	}()
 	wg.Wait()
 }

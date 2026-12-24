@@ -517,48 +517,6 @@ func preimageMatches(hash, preimage []byte) bool {
 	return subtle.ConstantTimeCompare(h[:], hash) == 1
 }
 
-// TrackOrphanPendingHashes re-arms reconciliation for hub-pending payment
-// hashes after pending_payments.json was lost or never written. For each
-// hash: ListPays → settle (verified preimage) / fail / track. Never frees a
-// budget without a definitive node record (no-record stays tracked until
-// noRecordFailAfter).
-func (g *GreenlightService) TrackOrphanPendingHashes(ctx context.Context, hashes []string) {
-	now := time.Now()
-	for _, h := range hashes {
-		if h == "" {
-			continue
-		}
-		b, err := hex.DecodeString(h)
-		if err != nil || len(b) != 32 {
-			continue
-		}
-		tp := &trackedPayment{PaymentHash: h, Started: now}
-		pays, err := g.listPaysFor(ctx, tp)
-		if err != nil {
-			logger.Logger.WithError(err).WithField("payment_hash", h).Warn("orphan reconcile: listpays failed; tracking anyway")
-			g.trackPayment(tp)
-			continue
-		}
-		outcome, p := aggregatePays(pays)
-		switch outcome {
-		case outcomeComplete:
-			if preimageMatches(p.PaymentHash, p.Preimage) {
-				g.publishPaymentSent(tp, p)
-			} else {
-				g.trackPayment(tp)
-			}
-		case outcomeFailed:
-			if !failedIsFinal(pays, now) {
-				g.trackPayment(tp)
-				continue
-			}
-			g.publishPaymentFailed(tp, "payment failed (orphan reconciliation)")
-		default:
-			// pending or none: keep tracking; budget stays held
-			g.trackPayment(tp)
-		}
-	}
-}
 
 // ResolvePaymentByHash is the admin manual-resolve path. It consults the
 // node once and only settles/fails on definitive ListPays evidence.

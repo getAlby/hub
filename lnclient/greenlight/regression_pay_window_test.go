@@ -157,7 +157,6 @@ func TestR1ManualResolveAndOrphanHoldInsideWindow(t *testing.T) {
 	if out["action"] != "tracked" {
 		t.Fatalf("manual resolve inside window must hold, got %v", out)
 	}
-	svc.TrackOrphanPendingHashes(svc.ctx, []string{hexOf(hash[:])})
 	if countEvents(pub, "nwc_lnclient_payment_failed") != 0 {
 		t.Fatal("no failed event expected inside window")
 	}

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -42,9 +41,6 @@ type ProvisionOptions struct {
 	ExpectedSHA256 string
 }
 
-// reMnemonic matches the rest of a "mnemonic: ..." line (kept for tests;
-// sanitizeGlcliOutput is the full filter used on every glcli output).
-var reMnemonic = regexp.MustCompile(`mnemonic:\s*\S.*`)
 
 // MnemonicToSeed32 matches gl-cli: mnemonic.to_seed("")[0..32], 12 words only.
 func MnemonicToSeed32(mnemonic string) ([]byte, error) {

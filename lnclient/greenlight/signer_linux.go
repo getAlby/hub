@@ -75,31 +75,12 @@ func (s *GreenlightSignerService) Start(ctx context.Context, dataDir, network, g
 	return nil
 }
 
-func (s *GreenlightSignerService) Stop() {
-	if err := s.StopWithError(); err != nil {
-		logger.Logger.WithError(err).Warn("greenlight signer stop reported an error")
-	}
-}
-
-func (s *GreenlightSignerService) StopWithError() error {
-	return s.stop(true)
-}
-
-// StopProcess stops the supervised signer without deleting a seed the hub
-// does not own. Failed non-product starts use this path.
+// StopProcess stops the supervised signer without deleting the seed file.
 func (s *GreenlightSignerService) StopProcess() error {
-	return s.stop(false)
-}
-
-func (s *GreenlightSignerService) stop(shred bool) error {
 	s.mu.Lock()
-	dataDir := s.dataDir
 	if !s.running {
 		s.mu.Unlock()
-		if !shred {
-			return nil
-		}
-		return s.shredSeed(dataDir)
+		return nil
 	}
 	s.running = false
 	cancel := s.cancelFn
@@ -110,22 +91,7 @@ func (s *GreenlightSignerService) stop(shred bool) error {
 	}
 	s.killSigner()
 	s.wg.Wait()
-	if !shred {
-		logger.Logger.Info("Greenlight signer process stopped")
-		return nil
-	}
-	err := s.shredSeed(dataDir)
-	logger.Logger.Info("Greenlight signer service stopped")
-	return err
-}
-
-func (s *GreenlightSignerService) shredSeed(dataDir string) error {
-	if dataDir == "" {
-		return nil
-	}
-	if err := ShredSeedFile(dataDir); err != nil {
-		return fmt.Errorf("shred greenlight hsm_secret: %w", err)
-	}
+	logger.Logger.Info("Greenlight signer process stopped")
 	return nil
 }
 

@@ -101,27 +101,12 @@ func TestSignerSupervisorRespawn(t *testing.T) {
 	if !s.processAlive() {
 		t.Fatal("not started")
 	}
-	s.Stop()
+	_ = s.StopProcess()
 	if s.processAlive() {
 		t.Fatal("still alive after stop")
 	}
 }
 
-func TestStopWithErrorReportsShredFailure(t *testing.T) {
-	dataDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dataDir, "hsm_secret"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s := NewGreenlightSignerService()
-	s.dataDir = dataDir
-	err := s.StopWithError()
-	if err == nil {
-		t.Fatal("expected shred failure to be returned")
-	}
-	if !strings.Contains(err.Error(), "hsm_secret") {
-		t.Fatalf("unexpected shred error: %v", err)
-	}
-}
 
 func TestSignerSpawnScrubsProductEnvironment(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "env")
@@ -197,5 +182,5 @@ func TestWaitForSignerRunningFailsFastOnSpawnError(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("wait did not fail fast on spawn error: %s", time.Since(start))
 	}
-	s.Stop()
+	_ = s.StopProcess()
 }
