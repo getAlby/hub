@@ -2468,17 +2468,17 @@
   resolved "https://registry.yarnpkg.com/@simple-libs/stream-utils/-/stream-utils-2.0.0.tgz#758d2a0876b4d672dac1eae212cdbab452670d3c"
   integrity sha512-fCTuZK4QBa+39Oz9l4OGfJfz+GpwCp3AqO7Zch3to99xHPgstVsRFpeQ8LNd2o1Gv8raL2mCFwiaHh7bFSp5DQ==
 
-"@stepperize/core@2.1.0":
-  version "2.1.0"
-  resolved "https://registry.yarnpkg.com/@stepperize/core/-/core-2.1.0.tgz#7d28d8d35780b065458214ba8f4c1d7424fc8f42"
-  integrity sha512-edzIlkAUDrqan3G7XhY32PvciyQoJtyX3Fz8G1LBgSHIg2rMTBsZk8oz39NxT7XFxqibRXf2rvsH81iwg+Dd6w==
+"@stepperize/core@9.2.0":
+  version "9.2.0"
+  resolved "https://registry.yarnpkg.com/@stepperize/core/-/core-9.2.0.tgz#36a7e2a355c0680eb5d8aef1b17a26ebe018247c"
+  integrity sha512-1J6a9oleKMrKYrmktIAkXHyUe58n6w5ez5024Rm7HT16b54A0WTOjQ8dZdzbJLMnXQT/+XFrxNlUeHs3Sg6iAg==
 
-"@stepperize/react@^6.1.0":
-  version "6.1.0"
-  resolved "https://registry.yarnpkg.com/@stepperize/react/-/react-6.1.0.tgz#f2183fd559329da72937c4c10badff08818972ee"
-  integrity sha512-ywTt0OQDoBKcdzeBK9V1hTsMAQ+zAoIF/au9fcATspdGWfYr/z+mDGZm2cA2rzMJF79J+fUbjZPb+7Js4PtKBA==
+"@stepperize/react@^9.2.0":
+  version "9.2.0"
+  resolved "https://registry.yarnpkg.com/@stepperize/react/-/react-9.2.0.tgz#7b2c7f5471308e1b47df89d1a9d0660d83544c4e"
+  integrity sha512-R7FlXSn9b+p8fRr8NUUE0W1RA/QVXmuKOphY2PNuQnSotJ1X8bNJ08JnU7HxsOee1y0GrgsHsezWp5Bax1tUbw==
   dependencies:
-    "@stepperize/core" "2.1.0"
+    "@stepperize/core" "9.2.0"
 
 "@swc/core-darwin-arm64@1.16.2":
   version "1.16.2"
