@@ -50,7 +50,7 @@ type InvoiceResponse struct {
 	Invoice     string `json:"invoice"`
 	IsPaid      bool   `json:"isPaid"`
 	ReceivedSat int64  `json:"receivedSat"`
-	FeesSat     int64  `json:"fees"`
+	FeesMsat    int64  `json:"fees"`
 	CompletedAt int64  `json:"completedAt"`
 	CreatedAt   int64  `json:"createdAt"`
 }
@@ -623,7 +623,7 @@ func phoenixInvoiceToTransaction(invoiceRes *InvoiceResponse) (*lnclient.Transac
 		Preimage:        invoiceRes.Preimage,
 		PaymentHash:     invoiceRes.PaymentHash,
 		AmountMsat:      paymentRequest.MSatoshi,
-		FeesPaidMsat:    invoiceRes.FeesSat * 1000,
+		FeesPaidMsat:    invoiceRes.FeesMsat,
 		CreatedAt:       time.UnixMilli(invoiceRes.CreatedAt).Unix(),
 		Description:     invoiceRes.Description,
 		SettledAt:       settledAt,
@@ -652,8 +652,7 @@ func outgoingPaymentToTransaction(payment *OutgoingPaymentResponse) (*lnclient.T
 
 	expiresAt := time.UnixMilli(int64(paymentRequest.CreatedAt) * 1000).Add(time.Duration(paymentRequest.Expiry) * time.Second).Unix()
 
-	// unlike incoming payments, "fees" on outgoing payments is in millisats,
-	// and "sent" (in sats) includes the fees
+	// "fees" is in millisats, and "sent" (in sats) includes the fees
 	amountMsat := paymentRequest.MSatoshi
 	if amountMsat == 0 {
 		amountMsat = payment.Sent*1000 - payment.Fees
