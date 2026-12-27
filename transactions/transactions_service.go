@@ -1494,7 +1494,23 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 		return nil, err
 	}
 
-	settledTransaction, err := svc.markTransactionSettled(&dbTransaction, preimage, 0, dbTransaction.SelfPayment)
+	var settledTransaction *db.Transaction
+	var eventsToPublish []*events.Event
+	err = svc.db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		settledTransaction, eventsToPublish, err = svc.markTransactionSettledInTx(tx, &dbTransaction, preimage, 0, dbTransaction.SelfPayment)
+		if err != nil {
+			return err
+		}
+
+		outgoingTransaction, err := svc.findPendingSelfHoldPayment(tx, settledTransaction)
+		if err != nil || outgoingTransaction == nil {
+			return err
+		}
+		_, outgoingEvents, err := svc.markTransactionSettledInTx(tx, outgoingTransaction, preimage, 0, true)
+		eventsToPublish = append(eventsToPublish, outgoingEvents...)
+		return err
+	})
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
 			"payment_hash": paymentHash,
@@ -1503,37 +1519,36 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 		return nil, err
 	}
 
-	if settledTransaction.SelfPayment {
-		svc.finishSelfHoldPayment(settledTransaction, func(outgoingTransaction *db.Transaction) error {
-			_, err := svc.markTransactionSettled(outgoingTransaction, preimage, 0, true)
-			return err
-		})
-	}
+	svc.publishEvents(eventsToPublish)
 
 	return settledTransaction, nil
 }
 
-// finishSelfHoldPayment finishes the outgoing payment of a self-paid hold
-// invoice that was settled or canceled. SendPaymentSync waits for this too, but
-// no longer after a restart, and the node does not know about self payments.
-func (svc *transactionsService) finishSelfHoldPayment(incomingTransaction *db.Transaction, finish func(outgoingTransaction *db.Transaction) error) {
+// findPendingSelfHoldPayment returns the pending outgoing payment of a self-paid
+// hold invoice, or nil if there is none. It must be finished together with the
+// invoice: SendPaymentSync no longer waits for the result after a restart, and
+// the node does not know about self payments.
+func (svc *transactionsService) findPendingSelfHoldPayment(tx *gorm.DB, holdInvoice *db.Transaction) (*db.Transaction, error) {
+	if !holdInvoice.SelfPayment {
+		return nil, nil
+	}
+
 	var outgoingTransaction db.Transaction
-	result := svc.db.Limit(1).Find(&outgoingTransaction, &db.Transaction{
+	result := tx.Limit(1).Find(&outgoingTransaction, &db.Transaction{
 		Type:           constants.TRANSACTION_TYPE_OUTGOING,
 		State:          constants.TRANSACTION_STATE_PENDING,
-		PaymentRequest: incomingTransaction.PaymentRequest,
-		PaymentHash:    incomingTransaction.PaymentHash,
+		PaymentRequest: holdInvoice.PaymentRequest,
+		PaymentHash:    holdInvoice.PaymentHash,
 		SelfPayment:    true,
 	})
-	err := result.Error
-	if err == nil && result.RowsAffected > 0 {
-		err = finish(&outgoingTransaction)
+	if result.Error != nil {
+		return nil, fmt.Errorf("failed to find outgoing payment of self-paid hold invoice: %w", result.Error)
 	}
-	if err != nil {
-		logger.Logger.WithFields(logrus.Fields{
-			"payment_hash": incomingTransaction.PaymentHash,
-		}).WithError(err).Error("Failed to finish outgoing payment of self-paid hold invoice")
+	if result.RowsAffected == 0 {
+		return nil, nil
 	}
+
+	return &outgoingTransaction, nil
 }
 
 func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHash string, lnClient lnclient.LNClient, appId uint) error {
@@ -1570,13 +1585,30 @@ func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHa
 		}
 	}
 
-	markedFailed, err := svc.markPaymentFailed(&dbTransaction, "Hold invoice was cancelled")
+	markedFailed := false
+	var eventsToPublish []*events.Event
+	err := svc.db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		markedFailed, eventsToPublish, err = svc.markPaymentFailedInTx(tx, &dbTransaction, "Hold invoice was cancelled")
+		if err != nil {
+			return err
+		}
+
+		outgoingTransaction, err := svc.findPendingSelfHoldPayment(tx, &dbTransaction)
+		if err != nil || outgoingTransaction == nil {
+			return err
+		}
+		_, outgoingEvents, err := svc.markPaymentFailedInTx(tx, outgoingTransaction, lnclient.NewHoldInvoiceCanceledError().Error())
+		eventsToPublish = append(eventsToPublish, outgoingEvents...)
+		return err
+	})
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
 			"payment_hash": paymentHash,
 		}).WithError(err).Error("Failed to mark hold invoice as failed due to cancellation")
 		return err
 	}
+	svc.publishEvents(eventsToPublish)
 
 	if !markedFailed {
 		// a concurrent cancellation already marked the invoice as failed and
@@ -1595,13 +1627,6 @@ func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHa
 		Event:      "nwc_hold_invoice_canceled",
 		Properties: &dbTransaction,
 	})
-
-	if dbTransaction.SelfPayment {
-		svc.finishSelfHoldPayment(&dbTransaction, func(outgoingTransaction *db.Transaction) error {
-			_, err := svc.markPaymentFailed(outgoingTransaction, lnclient.NewHoldInvoiceCanceledError().Error())
-			return err
-		})
-	}
 
 	return nil
 }
@@ -1669,53 +1694,12 @@ func (svc *transactionsService) SetTransactionUserLabels(ctx context.Context, id
 // database transaction and publishes the corresponding events after it
 // commits, so subscribers never observe uncommitted state.
 func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transaction, preimage string, feeMsat uint64, selfPayment bool) (*db.Transaction, error) {
-	if preimage == "" {
-		return nil, errors.New("no preimage in payment")
-	}
-
 	var settledTransaction *db.Transaction
 	var eventsToPublish []*events.Event
 	err := svc.db.Transaction(func(tx *gorm.DB) error {
-		existingSettledTransaction, err := svc.findSettledTransaction(tx, dbTransaction)
-		if err != nil {
-			return err
-		}
-		if existingSettledTransaction != nil {
-			logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Debug("payment already marked as sent")
-			settledTransaction = existingSettledTransaction
-			return nil
-		}
-
-		if dbTransaction.Hold {
-			if err := svc.checkHoldInvoiceNotCanceled(tx, dbTransaction); err != nil {
-				return err
-			}
-		}
-
-		settledAt := time.Now()
-		err = tx.Model(dbTransaction).Updates(map[string]interface{}{
-			"State":          constants.TRANSACTION_STATE_SETTLED,
-			"Preimage":       &preimage,
-			"FeeMsat":        feeMsat,
-			"FeeReserveMsat": 0,
-			"SettledAt":      &settledAt,
-			"SelfPayment":    selfPayment,
-		}).Error
-		if err != nil {
-			logger.Logger.WithFields(logrus.Fields{
-				"payment_hash": dbTransaction.PaymentHash,
-			}).WithError(err).Error("Failed to update DB transaction")
-			return err
-		}
-
-		logger.Logger.WithFields(logrus.Fields{
-			"payment_hash": dbTransaction.PaymentHash,
-			"type":         dbTransaction.Type,
-		}).Info("Marked transaction as settled")
-
-		settledTransaction = dbTransaction
-		eventsToPublish = svc.afterTransactionSettled(tx, dbTransaction, &settledAt)
-		return nil
+		var err error
+		settledTransaction, eventsToPublish, err = svc.markTransactionSettledInTx(tx, dbTransaction, preimage, feeMsat, selfPayment)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1723,6 +1707,51 @@ func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transac
 	svc.publishEvents(eventsToPublish)
 
 	return settledTransaction, nil
+}
+
+// markTransactionSettledInTx returns the events to publish once tx is committed.
+func (svc *transactionsService) markTransactionSettledInTx(tx *gorm.DB, dbTransaction *db.Transaction, preimage string, feeMsat uint64, selfPayment bool) (*db.Transaction, []*events.Event, error) {
+	if preimage == "" {
+		return nil, nil, errors.New("no preimage in payment")
+	}
+
+	existingSettledTransaction, err := svc.findSettledTransaction(tx, dbTransaction)
+	if err != nil {
+		return nil, nil, err
+	}
+	if existingSettledTransaction != nil {
+		logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Debug("payment already marked as sent")
+		return existingSettledTransaction, nil, nil
+	}
+
+	if dbTransaction.Hold {
+		if err := svc.checkHoldInvoiceNotCanceled(tx, dbTransaction); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	settledAt := time.Now()
+	err = tx.Model(dbTransaction).Updates(map[string]interface{}{
+		"State":          constants.TRANSACTION_STATE_SETTLED,
+		"Preimage":       &preimage,
+		"FeeMsat":        feeMsat,
+		"FeeReserveMsat": 0,
+		"SettledAt":      &settledAt,
+		"SelfPayment":    selfPayment,
+	}).Error
+	if err != nil {
+		logger.Logger.WithFields(logrus.Fields{
+			"payment_hash": dbTransaction.PaymentHash,
+		}).WithError(err).Error("Failed to update DB transaction")
+		return nil, nil, err
+	}
+
+	logger.Logger.WithFields(logrus.Fields{
+		"payment_hash": dbTransaction.PaymentHash,
+		"type":         dbTransaction.Type,
+	}).Info("Marked transaction as settled")
+
+	return dbTransaction, svc.afterTransactionSettled(tx, dbTransaction, &settledAt), nil
 }
 
 func (svc *transactionsService) checkHoldInvoiceNotCanceled(tx *gorm.DB, dbTransaction *db.Transaction) error {
@@ -1935,60 +1964,65 @@ func (svc *transactionsService) markPaymentFailed(dbTransaction *db.Transaction,
 	markedFailed := false
 	var eventsToPublish []*events.Event
 	err := svc.db.Transaction(func(tx *gorm.DB) error {
-		// lock all transactions with the same payment hash so a concurrent
-		// settlement cannot slip in between the state check and the update
-		if err := svc.lockTransactionsByPaymentHash(tx, dbTransaction.PaymentHash); err != nil {
-			return err
-		}
-
-		var existingTransaction db.Transaction
-		result := tx.Limit(1).Find(&existingTransaction, &db.Transaction{
-			ID: dbTransaction.ID,
-		})
-
-		if result.Error != nil {
-			logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).WithError(result.Error).Error("could not find transaction to mark as failed")
-			return result.Error
-		}
-
-		if result.RowsAffected == 0 {
-			logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Error("could not find transaction to mark as failed")
-			return NewNotFoundError()
-		}
-
-		if existingTransaction.State == constants.TRANSACTION_STATE_FAILED {
-			logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Info("payment already marked as failed")
-			return nil
-		}
-
-		if existingTransaction.State == constants.TRANSACTION_STATE_SETTLED {
-			logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Error("cannot mark settled payment as failed")
-			return errors.New("cannot mark settled payment as failed")
-		}
-
-		err := tx.Model(dbTransaction).Updates(map[string]interface{}{
-			"State":          constants.TRANSACTION_STATE_FAILED,
-			"FeeReserveMsat": 0,
-			"FailureReason":  reason,
-		}).Error
-		if err != nil {
-			logger.Logger.WithFields(logrus.Fields{
-				"payment_hash": dbTransaction.PaymentHash,
-			}).WithError(err).Error("Failed to mark transaction as failed")
-			return err
-		}
-		logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Info("Marked transaction as failed")
-
-		markedFailed = true
-		eventsToPublish = append(eventsToPublish, &events.Event{
-			Event:      "nwc_payment_failed",
-			Properties: dbTransaction,
-		})
-		return nil
+		var err error
+		markedFailed, eventsToPublish, err = svc.markPaymentFailedInTx(tx, dbTransaction, reason)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 	svc.publishEvents(eventsToPublish)
 	return markedFailed, nil
+}
+
+// markPaymentFailedInTx returns the events to publish once tx is committed.
+func (svc *transactionsService) markPaymentFailedInTx(tx *gorm.DB, dbTransaction *db.Transaction, reason string) (bool, []*events.Event, error) {
+	// lock all transactions with the same payment hash so a concurrent
+	// settlement cannot slip in between the state check and the update
+	if err := svc.lockTransactionsByPaymentHash(tx, dbTransaction.PaymentHash); err != nil {
+		return false, nil, err
+	}
+
+	var existingTransaction db.Transaction
+	result := tx.Limit(1).Find(&existingTransaction, &db.Transaction{
+		ID: dbTransaction.ID,
+	})
+
+	if result.Error != nil {
+		logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).WithError(result.Error).Error("could not find transaction to mark as failed")
+		return false, nil, result.Error
+	}
+
+	if result.RowsAffected == 0 {
+		logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Error("could not find transaction to mark as failed")
+		return false, nil, NewNotFoundError()
+	}
+
+	if existingTransaction.State == constants.TRANSACTION_STATE_FAILED {
+		logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Info("payment already marked as failed")
+		return false, nil, nil
+	}
+
+	if existingTransaction.State == constants.TRANSACTION_STATE_SETTLED {
+		logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Error("cannot mark settled payment as failed")
+		return false, nil, errors.New("cannot mark settled payment as failed")
+	}
+
+	err := tx.Model(dbTransaction).Updates(map[string]interface{}{
+		"State":          constants.TRANSACTION_STATE_FAILED,
+		"FeeReserveMsat": 0,
+		"FailureReason":  reason,
+	}).Error
+	if err != nil {
+		logger.Logger.WithFields(logrus.Fields{
+			"payment_hash": dbTransaction.PaymentHash,
+		}).WithError(err).Error("Failed to mark transaction as failed")
+		return false, nil, err
+	}
+	logger.Logger.WithField("payment_hash", dbTransaction.PaymentHash).Info("Marked transaction as failed")
+
+	return true, []*events.Event{{
+		Event:      "nwc_payment_failed",
+		Properties: dbTransaction,
+	}}, nil
 }

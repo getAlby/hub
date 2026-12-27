@@ -2,12 +2,14 @@ package transactions
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/db"
@@ -319,4 +321,58 @@ func TestSelfHoldPaymentSettledAfterRestart(t *testing.T) {
 	balanceMsat, err := queries.GetIsolatedBalanceMsat(svc.DB, payer.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1_000_000-settledTransaction.AmountMsat), balanceMsat)
+}
+
+func TestSelfHoldPaymentCanBeRetriedAfterDatabaseError(t *testing.T) {
+	ctx := context.TODO()
+	preimage := tests.MockLNClientHoldTransaction.Preimage
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+
+	for _, tt := range []struct {
+		name          string
+		finish        func(transactionsService *transactionsService, svc *tests.TestService, payee *db.App) error
+		expectedState string
+	}{
+		{"settle", func(transactionsService *transactionsService, svc *tests.TestService, payee *db.App) error {
+			_, err := transactionsService.SettleHoldInvoice(ctx, preimage, svc.LNClient, payee.ID)
+			return err
+		}, constants.TRANSACTION_STATE_SETTLED},
+		{"cancel", func(transactionsService *transactionsService, svc *tests.TestService, payee *db.App) error {
+			return transactionsService.CancelHoldInvoice(ctx, paymentHash, svc.LNClient, payee.ID)
+		}, constants.TRANSACTION_STATE_FAILED},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, err := tests.CreateTestService(t)
+			require.NoError(t, err)
+			defer svc.Remove()
+
+			transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+			_, payee := createHeldSelfPayment(t, svc, transactionsService)
+			mockEventConsumer := tests.NewMockEventConsumer()
+			svc.EventPublisher.RegisterSubscriber(mockEventConsumer)
+
+			getState := func(transactionType string) string {
+				var transaction db.Transaction
+				require.NoError(t, svc.DB.Take(&transaction, &db.Transaction{Type: transactionType, PaymentHash: paymentHash}).Error)
+				return transaction.State
+			}
+
+			// fail to update the outgoing payment
+			const callbackName = "test:fail_outgoing_update"
+			require.NoError(t, svc.DB.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+				if transaction, ok := tx.Statement.Model.(*db.Transaction); ok && transaction.Type == constants.TRANSACTION_TYPE_OUTGOING {
+					_ = tx.AddError(errors.New("database error"))
+				}
+			}))
+			require.ErrorContains(t, tt.finish(transactionsService, svc, payee), "database error")
+			assert.Equal(t, constants.TRANSACTION_STATE_ACCEPTED, getState(constants.TRANSACTION_TYPE_INCOMING))
+			assert.Equal(t, constants.TRANSACTION_STATE_PENDING, getState(constants.TRANSACTION_TYPE_OUTGOING))
+			assert.Empty(t, mockEventConsumer.GetConsumedEvents())
+
+			require.NoError(t, svc.DB.Callback().Update().Remove(callbackName))
+			require.NoError(t, tt.finish(transactionsService, svc, payee))
+			assert.Equal(t, tt.expectedState, getState(constants.TRANSACTION_TYPE_INCOMING))
+			assert.Equal(t, tt.expectedState, getState(constants.TRANSACTION_TYPE_OUTGOING))
+		})
+	}
 }
