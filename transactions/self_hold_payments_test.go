@@ -11,6 +11,7 @@ import (
 
 	"github.com/getAlby/hub/constants"
 	"github.com/getAlby/hub/db"
+	"github.com/getAlby/hub/db/queries"
 	"github.com/getAlby/hub/lnclient"
 	"github.com/getAlby/hub/tests"
 )
@@ -232,4 +233,90 @@ func TestSelfHoldPaymentCanceledCannotBePaidAgain(t *testing.T) {
 	for _, outgoingTransaction := range outgoingTransactions {
 		assert.Equal(t, constants.TRANSACTION_STATE_FAILED, outgoingTransaction.State)
 	}
+}
+
+// createHeldSelfPayment creates the state a hub restart leaves behind while an
+// isolated app pays a hold invoice of the same hub: the invoice is accepted and
+// the payment is pending, but nothing waits for its result anymore.
+func createHeldSelfPayment(t *testing.T, svc *tests.TestService, transactionsService *transactionsService) (payer *db.App, payee *db.App) {
+	t.Helper()
+
+	payee, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+	payer, _, err = tests.CreateApp(svc)
+	require.NoError(t, err)
+	require.NoError(t, svc.DB.Model(payer).Update("isolated", true).Error)
+	require.NoError(t, svc.DB.Create(&db.Transaction{
+		AppId:      &payer.ID,
+		Type:       constants.TRANSACTION_TYPE_INCOMING,
+		State:      constants.TRANSACTION_STATE_SETTLED,
+		AmountMsat: 1_000_000,
+	}).Error)
+
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+	invoice, err := transactionsService.MakeHoldInvoice(context.TODO(), 1000, "Hold payment test", "", 0, paymentHash, nil, nil, svc.LNClient, &payee.ID, nil)
+	require.NoError(t, err)
+	require.NoError(t, svc.DB.Create(&db.Transaction{
+		AppId:          &payer.ID,
+		Type:           constants.TRANSACTION_TYPE_OUTGOING,
+		State:          constants.TRANSACTION_STATE_PENDING,
+		AmountMsat:     invoice.AmountMsat,
+		FeeReserveMsat: CalculateFeeReserveMsat(invoice.AmountMsat),
+		PaymentRequest: invoice.PaymentRequest,
+		PaymentHash:    paymentHash,
+		SelfPayment:    true,
+	}).Error)
+	transactionsService.markHoldInvoiceAccepted(invoice.PaymentRequest, paymentHash, 100, true)
+
+	return payer, payee
+}
+
+func TestSelfHoldPaymentCanceledAfterRestart(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	payer, payee := createHeldSelfPayment(t, svc, transactionsService)
+
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+	require.NoError(t, transactionsService.CancelHoldInvoice(ctx, paymentHash, svc.LNClient, payee.ID))
+
+	outgoingTransactionType := constants.TRANSACTION_TYPE_OUTGOING
+	outgoingTransaction, err := transactionsService.LookupTransaction(ctx, paymentHash, &outgoingTransactionType, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_FAILED, outgoingTransaction.State)
+
+	balanceMsat, err := queries.GetIsolatedBalanceMsat(svc.DB, payer.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1_000_000), balanceMsat)
+}
+
+func TestSelfHoldPaymentSettledAfterRestart(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	payer, payee := createHeldSelfPayment(t, svc, transactionsService)
+
+	preimage := tests.MockLNClientHoldTransaction.Preimage
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+	settledTransaction, err := transactionsService.SettleHoldInvoice(ctx, preimage, svc.LNClient, payee.ID)
+	require.NoError(t, err)
+
+	outgoingTransactionType := constants.TRANSACTION_TYPE_OUTGOING
+	outgoingTransaction, err := transactionsService.LookupTransaction(ctx, paymentHash, &outgoingTransactionType, svc.LNClient, nil)
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, outgoingTransaction.State)
+	require.NotNil(t, outgoingTransaction.Preimage)
+	assert.Equal(t, preimage, *outgoingTransaction.Preimage)
+
+	balanceMsat, err := queries.GetIsolatedBalanceMsat(svc.DB, payer.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1_000_000-settledTransaction.AmountMsat), balanceMsat)
 }

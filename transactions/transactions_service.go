@@ -1503,7 +1503,37 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 		return nil, err
 	}
 
+	if settledTransaction.SelfPayment {
+		svc.finishSelfHoldPayment(settledTransaction, func(outgoingTransaction *db.Transaction) error {
+			_, err := svc.markTransactionSettled(outgoingTransaction, preimage, 0, true)
+			return err
+		})
+	}
+
 	return settledTransaction, nil
+}
+
+// finishSelfHoldPayment finishes the outgoing payment of a self-paid hold
+// invoice that was settled or canceled. SendPaymentSync waits for this too, but
+// no longer after a restart, and the node does not know about self payments.
+func (svc *transactionsService) finishSelfHoldPayment(incomingTransaction *db.Transaction, finish func(outgoingTransaction *db.Transaction) error) {
+	var outgoingTransaction db.Transaction
+	result := svc.db.Limit(1).Find(&outgoingTransaction, &db.Transaction{
+		Type:           constants.TRANSACTION_TYPE_OUTGOING,
+		State:          constants.TRANSACTION_STATE_PENDING,
+		PaymentRequest: incomingTransaction.PaymentRequest,
+		PaymentHash:    incomingTransaction.PaymentHash,
+		SelfPayment:    true,
+	})
+	err := result.Error
+	if err == nil && result.RowsAffected > 0 {
+		err = finish(&outgoingTransaction)
+	}
+	if err != nil {
+		logger.Logger.WithFields(logrus.Fields{
+			"payment_hash": incomingTransaction.PaymentHash,
+		}).WithError(err).Error("Failed to finish outgoing payment of self-paid hold invoice")
+	}
 }
 
 func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHash string, lnClient lnclient.LNClient, appId uint) error {
@@ -1565,6 +1595,13 @@ func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHa
 		Event:      "nwc_hold_invoice_canceled",
 		Properties: &dbTransaction,
 	})
+
+	if dbTransaction.SelfPayment {
+		svc.finishSelfHoldPayment(&dbTransaction, func(outgoingTransaction *db.Transaction) error {
+			_, err := svc.markPaymentFailed(outgoingTransaction, lnclient.NewHoldInvoiceCanceledError().Error())
+			return err
+		})
+	}
 
 	return nil
 }
