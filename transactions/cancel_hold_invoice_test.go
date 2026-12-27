@@ -2,6 +2,7 @@ package transactions
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,4 +41,43 @@ func TestCancelHoldInvoice_EmptyPaymentHash(t *testing.T) {
 	err = svc.DB.First(&transaction, holdInvoice.ID).Error
 	require.NoError(t, err)
 	assert.Equal(t, constants.TRANSACTION_STATE_ACCEPTED, transaction.State)
+}
+
+func TestHoldInvoice_UppercasePaymentHash(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	holdInvoice := &db.Transaction{
+		AppId:       &app.ID,
+		PaymentHash: tests.MockLNClientHoldTransaction.PaymentHash,
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		State:       constants.TRANSACTION_STATE_ACCEPTED,
+		AmountMsat:  1000,
+	}
+	err = svc.DB.Create(holdInvoice).Error
+	require.NoError(t, err)
+
+	uppercasePaymentHash := strings.ToUpper(holdInvoice.PaymentHash)
+	require.NotEqual(t, holdInvoice.PaymentHash, uppercasePaymentHash)
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	transaction, err := transactionsService.LookupTransaction(ctx, uppercasePaymentHash, nil, svc.LNClient, &app.ID)
+	assert.NoError(t, err)
+	if assert.NotNil(t, transaction) {
+		assert.Equal(t, holdInvoice.ID, transaction.ID)
+	}
+
+	err = transactionsService.CancelHoldInvoice(ctx, uppercasePaymentHash, svc.LNClient, app.ID)
+	require.NoError(t, err)
+
+	var canceledTransaction db.Transaction
+	err = svc.DB.First(&canceledTransaction, holdInvoice.ID).Error
+	require.NoError(t, err)
+	assert.Equal(t, constants.TRANSACTION_STATE_FAILED, canceledTransaction.State)
 }
