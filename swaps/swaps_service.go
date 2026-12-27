@@ -1246,6 +1246,10 @@ func (svc *swapsService) startSwapInListener(swap *db.Swap) {
 	}
 }
 
+// claimPollInterval is how often a swap out checks its claim transaction. It is
+// a variable so that tests can shorten it.
+var claimPollInterval = 10 * time.Second
+
 func (svc *swapsService) startSwapOutListener(swap *db.Swap) {
 	updateCh := make(chan boltz.SwapUpdate, 1)
 	svc.swapListenersLock.Lock()
@@ -1335,7 +1339,7 @@ func (svc *swapsService) startSwapOutListener(swap *db.Swap) {
 		return
 	}
 
-	claimTicker := time.NewTicker(10 * time.Second)
+	claimTicker := time.NewTicker(claimPollInterval)
 	defer claimTicker.Stop()
 
 	paymentErrorCh := make(chan error, 1)
@@ -1362,6 +1366,11 @@ func (svc *swapsService) startSwapOutListener(swap *db.Swap) {
 						"swapId":    swap.SwapId,
 						"claimTxId": swap.ClaimTxId,
 					}).Debug("Claim poll failed; will retry")
+					// the claim transaction can be dropped from the mempool, e.g. when
+					// fees rise, and nobody else broadcasts it again
+					if !svc.checkTransactionExists(swap.ClaimTxId) {
+						svc.claimSwapOut(swap, network, ourKeys, tree, preimageBytes)
+					}
 					break
 				}
 				if confirmed {
