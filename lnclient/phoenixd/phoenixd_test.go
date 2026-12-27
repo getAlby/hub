@@ -240,6 +240,30 @@ func TestLookupInvoice_PaidOutgoingPaymentIsSettled(t *testing.T) {
 	assert.Equal(t, testPreimage, tx.Preimage)
 }
 
+func TestLookupInvoice_IncomingPaymentFeesAreMillisats(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /payments/incoming/{paymentHash}", func(w http.ResponseWriter, r *http.Request) {
+		// phoenixd returns "fees" in millisats, e.g. a 1234 sat + 567 msat liquidity fee
+		writeJSON(t, w, map[string]any{
+			"subType":     "lightning",
+			"paymentHash": testPaymentHash,
+			"preimage":    testPreimage,
+			"invoice":     testInvoice,
+			"isPaid":      true,
+			"receivedSat": 123,
+			"fees":        1234567,
+			"completedAt": 1700000001000,
+			"createdAt":   1700000000000,
+		})
+	})
+	svc := newTestService(t, mux)
+
+	tx, err := svc.LookupInvoice(context.Background(), testPaymentHash)
+	require.NoError(t, err)
+	assert.Equal(t, "incoming", tx.Type)
+	assert.Equal(t, int64(1234567), tx.FeesPaidMsat)
+}
+
 func TestMakeInvoiceDescription(t *testing.T) {
 	logger.Init(strconv.Itoa(int(logrus.DebugLevel)))
 
