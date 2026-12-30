@@ -58,9 +58,9 @@ func NewDBWithConfig(cfg *Config) (*gorm.DB, error) {
 			// _auto_vacuum: properly cleanup disk when deleting records with auto_vacuum=1
 			// _busy_timeout: avoid SQLITE_BUSY errors with 5 second lock timeout
 			// _journal_mode: enables write-ahead log so that your reads do not block writes and vice-versa.
-			// _synchronous: sqlite will sync less frequently and be more performant, still safe to use because of the enabled WAL mode
+			// _synchronous: sync on every commit - with NORMAL, committed transactions can be lost in WAL mode after a power loss
 			// _cache_size: 20MB memory cache
-			sqliteURI = sqliteURI + "?_txlock=immediate&_foreign_keys=1&_auto_vacuum=1&_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-20000"
+			sqliteURI = sqliteURI + "?_txlock=immediate&_foreign_keys=1&_auto_vacuum=1&_busy_timeout=5000&_journal_mode=WAL&_synchronous=FULL&_cache_size=-20000"
 		}
 
 		driverName := sqlite_wrapper.Sqlite3WrapperDriverName
