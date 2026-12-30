@@ -543,6 +543,7 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		return nil, err
 	}
 
+	preimage = strings.ToLower(preimage)
 	if preimage == "" {
 		preImageBytes, err := makePreimageHex()
 		if err != nil {
@@ -716,6 +717,7 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 }
 
 func (svc *transactionsService) LookupTransaction(ctx context.Context, paymentHash string, transactionType *string, lnClient lnclient.LNClient, appId *uint) (*Transaction, error) {
+	paymentHash = strings.ToLower(paymentHash)
 	transaction := db.Transaction{}
 
 	tx := svc.db
@@ -1456,6 +1458,7 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 	if len(preimage) != 64 {
 		return nil, errors.New("invalid preimage format")
 	}
+	preimage = strings.ToLower(preimage)
 	preimageBytes, err := hex.DecodeString(preimage)
 	if err != nil {
 		return nil, fmt.Errorf("invalid preimage hex: %w", err)
@@ -1510,6 +1513,7 @@ func (svc *transactionsService) CancelHoldInvoice(ctx context.Context, paymentHa
 	if paymentHash == "" {
 		return errors.New("payment hash is required")
 	}
+	paymentHash = strings.ToLower(paymentHash)
 
 	var dbTransaction db.Transaction
 	result := svc.db.Limit(1).Find(&dbTransaction, &db.Transaction{
