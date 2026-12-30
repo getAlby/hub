@@ -81,3 +81,36 @@ func TestHoldInvoice_UppercasePaymentHash(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, constants.TRANSACTION_STATE_FAILED, canceledTransaction.State)
 }
+
+func TestSettleHoldInvoice_UppercasePreimage(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	holdInvoice := &db.Transaction{
+		AppId:       &app.ID,
+		PaymentHash: tests.MockLNClientHoldTransaction.PaymentHash,
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		State:       constants.TRANSACTION_STATE_ACCEPTED,
+		AmountMsat:  1000,
+	}
+	err = svc.DB.Create(holdInvoice).Error
+	require.NoError(t, err)
+
+	preimage := tests.MockLNClientHoldTransaction.Preimage
+	uppercasePreimage := strings.ToUpper(preimage)
+	require.NotEqual(t, preimage, uppercasePreimage)
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	settledTransaction, err := transactionsService.SettleHoldInvoice(ctx, uppercasePreimage, svc.LNClient, app.ID)
+	require.NoError(t, err)
+	require.NotNil(t, settledTransaction)
+	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, settledTransaction.State)
+	require.NotNil(t, settledTransaction.Preimage)
+	assert.Equal(t, preimage, *settledTransaction.Preimage)
+}

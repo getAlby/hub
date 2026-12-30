@@ -107,6 +107,24 @@ func TestSendKeysend_CustomPreimage(t *testing.T) {
 	assert.Equal(t, customPreimage, *transaction.Preimage)
 }
 
+func TestSendKeysend_UppercasePreimage(t *testing.T) {
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	customPreimage := "018465013e2337234a7e5530a21c4a8cf70d84231f4a8ff0b1e2cce3cb2bd03b"
+	uppercasePreimage := strings.ToUpper(customPreimage)
+	require.NotEqual(t, customPreimage, uppercasePreimage)
+
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+	transaction, err := transactionsService.SendKeysend(uint64(1000), keysendDestination, nil, uppercasePreimage, svc.LNClient, nil, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, constants.TRANSACTION_STATE_SETTLED, transaction.State)
+	require.NotNil(t, transaction.Preimage)
+	assert.Equal(t, customPreimage, *transaction.Preimage)
+}
+
 func TestSendKeysend_InvalidPreimage(t *testing.T) {
 	svc, err := tests.CreateTestService(t)
 	require.NoError(t, err)

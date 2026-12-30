@@ -543,6 +543,7 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		return nil, err
 	}
 
+	preimage = strings.ToLower(preimage)
 	if preimage == "" {
 		preImageBytes, err := makePreimageHex()
 		if err != nil {
@@ -1457,6 +1458,7 @@ func (svc *transactionsService) SettleHoldInvoice(ctx context.Context, preimage 
 	if len(preimage) != 64 {
 		return nil, errors.New("invalid preimage format")
 	}
+	preimage = strings.ToLower(preimage)
 	preimageBytes, err := hex.DecodeString(preimage)
 	if err != nil {
 		return nil, fmt.Errorf("invalid preimage hex: %w", err)
