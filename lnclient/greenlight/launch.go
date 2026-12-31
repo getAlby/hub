@@ -122,6 +122,7 @@ func Launch(ctx context.Context, cfg config.Config, eventPublisher events.EventP
 	}
 
 	c := Config{
+		MempoolApi:                 cfg.GetEnv().MempoolApi,
 		CredsPath:                  credsPath,
 		NodeURI:                    nodeURI,
 		Network:                    glNet,

@@ -39,6 +39,9 @@ import (
 )
 
 type Config struct {
+	// MempoolApi is the mempool API used to estimate fees for channel opens
+	// and withdrawals without a user-specified fee rate.
+	MempoolApi string
 	// CredsPath is the directory containing the extracted device credentials
 	// (ca.pem, client.pem, client-key.pem) produced by extract_creds.py
 	CredsPath string
@@ -1191,8 +1194,13 @@ func (g *GreenlightService) OpenChannel(ctx context.Context, openChannelRequest 
 		return nil, fmt.Errorf("could not convert Pubkey to bytes")
 	}
 
+	fee, err := g.onchainFeerate(ctx)
+	if err != nil {
+		return nil, err
+	}
 	req := &clngrpc.FundchannelRequest{
 		Amount:   &Amount,
+		Feerate:  fee,
 		Announce: &openChannelRequest.Public,
 		Id:       Id,
 	}
@@ -1545,6 +1553,12 @@ func (g *GreenlightService) RedeemOnchainFunds(ctx context.Context, toAddress st
 				Perkb: uint32(*feeRate) * 1000,
 			},
 		}
+	} else {
+		fee, err := g.onchainFeerate(ctx)
+		if err != nil {
+			return "", err
+		}
+		req.Feerate = fee
 	}
 
 	resp, err := g.client.Withdraw(ctx, req)
@@ -2045,7 +2059,6 @@ func (g *GreenlightService) clnInvoiceToTransaction(ctx context.Context, invoice
 	}
 	return transaction, nil
 }
-
 
 // --- helpers ported from the CLN backend (same wire surface) ---
 

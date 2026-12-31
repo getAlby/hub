@@ -41,7 +41,9 @@ func TestMain(m *testing.M) {
 // backed by in-memory state. Only the RPCs the backend actually calls are
 // implemented; everything else falls through to UnimplementedNodeServer.
 type mockNode struct {
-	closeIDs []string
+	lastFundFee     *clngrpc.Feerate
+	lastWithdrawFee *clngrpc.Feerate
+	closeIDs        []string
 	clngrpc.UnimplementedNodeServer
 
 	invoiceCalls  int
@@ -544,6 +546,7 @@ func (m *mockNode) BkprListAccountEvents(ctx context.Context, req *clngrpc.Bkprl
 
 func (m *mockNode) Withdraw(ctx context.Context, req *clngrpc.WithdrawRequest) (*clngrpc.WithdrawResponse, error) {
 	m.mu.Lock()
+	m.lastWithdrawFee = req.Feerate
 	m.withdrawCalls++
 	werr := m.withdrawErr
 	m.mu.Unlock()
@@ -556,6 +559,9 @@ func (m *mockNode) Withdraw(ctx context.Context, req *clngrpc.WithdrawRequest) (
 }
 
 func (m *mockNode) FundChannel(ctx context.Context, req *clngrpc.FundchannelRequest) (*clngrpc.FundchannelResponse, error) {
+	m.mu.Lock()
+	m.lastFundFee = req.Feerate
+	m.mu.Unlock()
 	return &clngrpc.FundchannelResponse{
 		Txid: mustHex("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"),
 	}, nil
