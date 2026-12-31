@@ -33,9 +33,9 @@ const TESTNET_ONCHAIN_PEERS: RecommendedChannelPeer[] = [
     paymentMethod: "onchain",
     name: "aranguren.org (testnet)",
     image: PEER_ICON,
-    minimumChannelSizeSat: 100000,
+    minimumChannelSizeSat: 500000,
     maximumChannelSizeSat: 16000000,
-    note: "High-capacity testnet routing node (~900 channels).",
+    note: "High-capacity testnet routing node (~900 channels). Requires >= 500k sat.",
     description: "",
     publicChannelsAllowed: true,
     pubkey:
