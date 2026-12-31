@@ -137,6 +137,18 @@ export function MigrateNode() {
             another device or server.
           </p>
         </div>
+        {info?.backendType === "GREENLIGHT" && (
+          <div className="flex flex-col gap-1">
+            <div className="flex gap-3 items-center">
+              <InfoIcon className="size-4" />
+              <h3>Creating the migration file signs you out of Alby</h3>
+            </div>
+            <p className="text-sm ml-7">
+              If this hub is connected to your Alby account, sign in to your
+              Alby account again after creating or restoring the migration file.
+            </p>
+          </div>
+        )}
         {info?.databaseType === "postgres" && (
           <div className="flex gap-3 items-center">
             <DatabaseIcon className="size-4" />

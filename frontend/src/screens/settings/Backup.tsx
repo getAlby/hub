@@ -174,7 +174,17 @@ export default function Backup() {
           </>
         )}
 
-        {hasChannelManagement && (
+        {hasChannelManagement && info?.backendType === "GREENLIGHT" && (
+          <div>
+            <h3 className="text-lg font-medium">Channels Backup</h3>
+            <p className="text-sm text-muted-foreground">
+              Greenlight keeps your channel state on Blockstream's servers; your
+              recovery phrase restores your node and channels.
+            </p>
+          </div>
+        )}
+
+        {hasChannelManagement && info?.backendType !== "GREENLIGHT" && (
           <div className="flex flex-col gap-8">
             <div>
               <h3 className="text-lg font-medium">Channels Backup</h3>
