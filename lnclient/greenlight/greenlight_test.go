@@ -1257,8 +1257,8 @@ func TestSignMessage(t *testing.T) {
 	// SignMessage is deliberately unsupported: the Greenlight signer
 	// intentionally blocks signmessage (GL#739; see SignMessage).
 	_, err := svc.SignMessage(context.Background(), "hello")
-	if err == nil {
-		t.Fatalf("expected SignMessage to return not-supported error")
+	if err == nil || err.Error() != "Greenlight doesn't support message signing yet" {
+		t.Fatalf("expected clear unsupported error, got %v", err)
 	}
 }
 
@@ -1279,15 +1279,15 @@ func TestHoldInvoicesUnsupported(t *testing.T) {
 	svc, cleanup := newTestService(t, newMockNode())
 	defer cleanup()
 
-	_, err := svc.MakeHoldInvoice(context.Background(), 1000, "hold", "", 3600, "00", nil)
-	if err == nil {
-		t.Errorf("expected hold invoice error")
+	const want = "Greenlight doesn't support hold invoices yet"
+	if _, err := svc.MakeHoldInvoice(context.Background(), 1000, "hold", "", 3600, "00", nil); err == nil || err.Error() != want {
+		t.Errorf("MakeHoldInvoice: want %q, got %v", want, err)
 	}
-	if err := svc.SettleHoldInvoice(context.Background(), "00"); err == nil {
-		t.Errorf("expected settle hold error")
+	if err := svc.SettleHoldInvoice(context.Background(), "00"); err == nil || err.Error() != want {
+		t.Errorf("SettleHoldInvoice: want %q, got %v", want, err)
 	}
-	if err := svc.CancelHoldInvoice(context.Background(), "00"); err == nil {
-		t.Errorf("expected cancel hold error")
+	if err := svc.CancelHoldInvoice(context.Background(), "00"); err == nil || err.Error() != want {
+		t.Errorf("CancelHoldInvoice: want %q, got %v", want, err)
 	}
 }
 

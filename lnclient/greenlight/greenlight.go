@@ -644,15 +644,15 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 
 // Hold invoices are not supported by Greenlight hosted nodes (no plugins).
 func (g *GreenlightService) MakeHoldInvoice(ctx context.Context, amountMsat int64, description string, descriptionHash string, expiry int64, paymentHash string, minCltvExpiryDelta *uint64) (*lnclient.Transaction, error) {
-	return nil, errors.New("hold invoices are not supported by the greenlight backend")
+	return nil, errors.New("Greenlight doesn't support hold invoices yet")
 }
 
 func (g *GreenlightService) SettleHoldInvoice(ctx context.Context, preimage string) error {
-	return errors.New("hold invoices are not supported by the greenlight backend")
+	return errors.New("Greenlight doesn't support hold invoices yet")
 }
 
 func (g *GreenlightService) CancelHoldInvoice(ctx context.Context, paymentHash string) error {
-	return errors.New("hold invoices are not supported by the greenlight backend")
+	return errors.New("Greenlight doesn't support hold invoices yet")
 }
 
 func (g *GreenlightService) LookupInvoice(ctx context.Context, paymentHash string) (*lnclient.Transaction, error) {
@@ -1695,7 +1695,7 @@ func (g *GreenlightService) SignMessage(ctx context.Context, message string) (st
 	// testnet, v26.06gl1); gl-plugin at upstream 15b22cf now rejects it
 	// immediately with Unimplemented (regtest bench, 2026-10-10). Never
 	// forward it: we cannot know which plugin a hosted node runs.
-	return "", errors.New("sign message is not supported by the greenlight backend (the Greenlight signer intentionally does not sign arbitrary messages)")
+	return "", errors.New("Greenlight doesn't support message signing yet")
 }
 
 func (g *GreenlightService) GetStorageDir() (string, error) {
