@@ -35,7 +35,9 @@ func TestB12_NodeHintsAreKeptUnchanged(t *testing.T) {
 	}
 }
 
-func TestB12_NodeInvoiceWithoutHintsIsReturnedUnchanged(t *testing.T) {
+func TestB12_NodeInvoiceWithoutHintsGetsSingleHopHints(t *testing.T) {
+	// Testnet (CLN v26.06gl1): peers report no remote scid alias, so the
+	// node adds no hints and payers fail with "Unknown destination node".
 	node := newMockNode()
 	node.real = newRealInvoices(nil) // node adds no hints
 	node.channelsOverride = twoPrivateChannels(t)
@@ -46,17 +48,32 @@ func TestB12_NodeInvoiceWithoutHintsIsReturnedUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		node.mu.Lock()
-		reg := *node.invoices[tx.PaymentHash].Bolt11
-		node.mu.Unlock()
-		if tx.Invoice != reg {
-			t.Fatalf("description %q: the node's invoice must be returned unchanged", desc)
+		got := decodeTest(t, tx.Invoice)
+		orig := nodeInvoiceFor(t, node, tx.PaymentHash)
+		if len(got.RouteHints) != 2 {
+			t.Fatalf("description %q: got %d route hints, want 2", desc, len(got.RouteHints))
 		}
-	}
-	node.mu.Lock()
-	defer node.mu.Unlock()
-	if len(node.createdBolt11) != 0 || len(node.signedBolt11) != 0 {
-		t.Fatal("the hub must not build or re-sign invoices")
+		alias, _ := parseScid("16000000x0x2183")
+		real2, _ := parseScid("979032x591x0")
+		want := map[string]uint64{
+			string(peerKey(1).SerializeCompressed()): alias,
+			string(peerKey(2).SerializeCompressed()): real2,
+		}
+		for _, r := range got.RouteHints {
+			if len(r) != 1 {
+				t.Fatalf("hint has %d hops, want a single hop", len(r))
+			}
+			k := string(r[0].NodeID.SerializeCompressed())
+			if want[k] != r[0].ChannelID {
+				t.Fatalf("hint for %x uses scid %d, want %d", r[0].NodeID.SerializeCompressed()[:4], r[0].ChannelID, want[k])
+			}
+			if r[0].FeeBaseMSat != 1000 || r[0].FeeProportionalMillionths != 10 || r[0].CLTVExpiryDelta != 34 {
+				t.Fatalf("hint fees/cltv = %d/%d/%d, want the peer's 1000/10/34", r[0].FeeBaseMSat, r[0].FeeProportionalMillionths, r[0].CLTVExpiryDelta)
+			}
+		}
+		if got.MinFinalCLTVExpiry() != orig.MinFinalCLTVExpiry() || *got.PaymentHash != *orig.PaymentHash {
+			t.Fatal("min_final_cltv or payment hash changed")
+		}
 	}
 }
 

@@ -624,6 +624,8 @@ func (g *GreenlightService) MakeInvoice(ctx context.Context, amountMsat int64, d
 		return nil, fmt.Errorf("invoice failed: %w", err)
 	}
 
+	resp.Bolt11 = g.addMissingRouteHints(ctx, resp.Bolt11, throughNodePubkey)
+
 	expiresAt := int64(resp.ExpiresAt)
 
 	transaction := &lnclient.Transaction{
