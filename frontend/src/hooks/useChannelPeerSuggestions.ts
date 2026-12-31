@@ -56,6 +56,20 @@ const TESTNET_ONCHAIN_PEERS: RecommendedChannelPeer[] = [
       "0225ff2ae6a3d9722b625072503c2f64f6eddb78d739379d2ee55a16b3b0ed0a17",
     host: "203.132.94.196:19735",
   },
+  {
+    network: "testnet",
+    paymentMethod: "onchain",
+    name: "testnet.coinbin.org (testnet)",
+    image: PEER_ICON,
+    minimumChannelSizeSat: 100000,
+    maximumChannelSizeSat: 16000000,
+    note: "Public testnet routing node (~32 channels).",
+    description: "",
+    publicChannelsAllowed: true,
+    pubkey:
+      "024422aef49e4ac025a7ffe238f5ce9b66b391f0df231a18d2649755cc960908d6",
+    host: "45.94.168.5:9732",
+  },
 ];
 
 export function useChannelPeerSuggestions() {
