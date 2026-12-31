@@ -36,6 +36,7 @@ import { useInfo } from "src/hooks/useInfo";
 import { cn } from "src/lib/utils";
 import useChannelOrderStore from "src/state/ChannelOrderStore";
 import {
+  BackendType,
   Channel,
   LightningOrder,
   Network,
@@ -60,13 +61,21 @@ export default function IncreaseIncomingCapacity() {
     return <Loading />;
   }
 
-  return <NewChannelInternal network={info.network} channels={channels} />;
+  return (
+    <NewChannelInternal
+      backendType={info.backendType}
+      network={info.network}
+      channels={channels}
+    />
+  );
 }
 
 function NewChannelInternal({
+  backendType,
   network,
   channels,
 }: {
+  backendType?: BackendType;
   network: Network;
   channels: Channel[];
 }) {
@@ -107,6 +116,19 @@ function NewChannelInternal({
         ]
       : undefined;
   }, [_channelPeerSuggestions]);
+
+  React.useEffect(() => {
+    if (
+      backendType === "GREENLIGHT" &&
+      channelPeerSuggestions &&
+      !channelPeerSuggestions.some((peer) => peer.network === network)
+    ) {
+      toast.info(
+        `No Lightning channel partners available on ${network}. Open an on-chain channel instead.`
+      );
+      navigate("/channels/outgoing", { replace: true });
+    }
+  }, [backendType, channelPeerSuggestions, network, navigate]);
 
   function setPublic(isPublic: boolean) {
     setOrder((current) => ({
