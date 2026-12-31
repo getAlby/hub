@@ -13,11 +13,13 @@ import { LoadingButton } from "src/components/ui/custom/loading-button";
 import { Input } from "src/components/ui/input";
 import { Label } from "src/components/ui/label";
 import { useBalances } from "src/hooks/useBalances";
+import { useInfo } from "src/hooks/useInfo";
 import { useChannels } from "src/hooks/useChannels";
 import { parseBip21 } from "src/utils/parseBip21";
 
 export default function Send() {
   const { data: balances } = useBalances();
+  const { data: info } = useInfo();
   const { data: channels } = useChannels();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -26,10 +28,34 @@ export default function Send() {
   const [isLoading, setLoading] = React.useState(false);
   const [showSwapAlert, setShowSwapAlert] = React.useState(false);
 
+  const tryHandleGreenlightBolt12 = React.useCallback(
+    (raw: string): boolean => {
+      if (info?.backendType !== "GREENLIGHT") {
+        return false;
+      }
+      const paymentRequest = raw.replace(/^lightning:/i, "").trim();
+      if (/^lni1/i.test(paymentRequest)) {
+        toast.error("BOLT-12 invoices (lni1) are not supported", {
+          description: "Use the BOLT-12 offer (lno1) instead.",
+        });
+        return true;
+      }
+      if (/^lno1/i.test(paymentRequest)) {
+        navigate(`/wallet/send/offer`, {
+          state: { args: { offer: paymentRequest } },
+        });
+        return true;
+      }
+      return false;
+    },
+    [info?.backendType, navigate]
+  );
+
   const handleBip21 = React.useCallback(
     (uri: string) => {
       const bip21 = parseBip21(uri);
       if (bip21.lightning) {
+        if (tryHandleGreenlightBolt12(bip21.lightning)) return;
         const invoice = new Invoice({ pr: bip21.lightning });
         if (invoice.satoshi === 0) {
           navigate(`/wallet/send/0-amount`, {
@@ -54,7 +80,7 @@ export default function Send() {
         },
       });
     },
-    [navigate]
+    [navigate, tryHandleGreenlightBolt12]
   );
 
   React.useEffect(() => {
@@ -104,6 +130,8 @@ export default function Send() {
           return;
         }
       }
+
+      if (tryHandleGreenlightBolt12(recipient)) return;
 
       const invoice = new Invoice({ pr: recipient });
       if (invoice.satoshi === 0) {

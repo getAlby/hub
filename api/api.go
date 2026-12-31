@@ -34,6 +34,7 @@ import (
 	"github.com/getAlby/hub/db/queries"
 	"github.com/getAlby/hub/events"
 	"github.com/getAlby/hub/lnclient"
+	"github.com/getAlby/hub/lnclient/greenlight"
 	"github.com/getAlby/hub/logger"
 	permissions "github.com/getAlby/hub/nip47/permissions"
 	"github.com/getAlby/hub/service"
@@ -1420,6 +1421,47 @@ func toApiPendingBalanceDetails(details []lnclient.PendingBalanceDetails) []Pend
 
 // TODO: remove dependency on this endpoint
 func (api *api) RequestMempoolApi(ctx context.Context, endpoint string) (interface{}, error) {
+	result, err := api.requestMempoolApi(ctx, endpoint)
+	if err != nil {
+		if node := api.greenlightNodeDetailsFallback(endpoint); node != nil {
+			return node, nil
+		}
+	}
+	return result, err
+}
+
+// greenlightNodeDetailsFallback answers a mempool node lookup from the
+// Greenlight node's own gossip data when mempool has no answer (unreachable,
+// or the node is not indexed). Only for Greenlight, and only for
+// /v1/lightning/nodes/<pubkey>. Returns nil when there is no alias to show.
+func (api *api) greenlightNodeDetailsFallback(endpoint string) interface{} {
+	const prefix = "/v1/lightning/nodes/"
+	if !strings.HasPrefix(endpoint, prefix) {
+		return nil
+	}
+	pubkey := strings.TrimPrefix(endpoint, prefix)
+	if len(pubkey) != 66 || strings.ContainsAny(pubkey, "/?&#") {
+		return nil
+	}
+	if backendType, _ := api.cfg.Get("LNBackendType", ""); backendType != config.GreenlightBackendType {
+		return nil
+	}
+	lnClient := api.svc.GetLNClient()
+	if lnClient == nil {
+		return nil
+	}
+	provider, ok := lnClient.(interface{ GetNodeAlias(pubkey string) string })
+	if !ok {
+		return nil
+	}
+	alias := provider.GetNodeAlias(pubkey)
+	if alias == "" {
+		return nil
+	}
+	return map[string]interface{}{"public_key": pubkey, "alias": alias}
+}
+
+func (api *api) requestMempoolApi(ctx context.Context, endpoint string) (interface{}, error) {
 	url := api.cfg.GetEnv().MempoolApi + endpoint
 
 	client := http.Client{
@@ -1523,7 +1565,8 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 	if swapsService := api.svc.GetSwapsService(); swapsService != nil {
 		info.SwapApiUrl = swapsService.GetApiUrl()
 	}
-	info.SupportsBolt12 = backendType == config.LDKBackendType || backendType == config.CLNBackendType
+	info.SupportsBolt12 = backendType == config.LDKBackendType || backendType == config.CLNBackendType || backendType == config.GreenlightBackendType
+	info.GreenlightEnabled = greenlight.Enabled()
 	info.AutoUnlockPasswordEnabled = autoUnlockPassword != ""
 	info.AutoUnlockPasswordSupported = api.cfg.GetEnv().IsDefaultClientId()
 	info.Relays = []InfoResponseRelay{}
@@ -1552,9 +1595,9 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 		}
 
 		info.Network = nodeInfo.Network
-		if backendType == config.LDKBackendType {
-			// Only LDK supports this right now. Using a local interface here
-			// so we don't have to bloat the main LNClient interface for everyone else.
+		if backendType == config.LDKBackendType || backendType == config.GreenlightBackendType {
+			// Capabilities are optional: ask the backend through interfaces so
+			// direct LDK and hosted Greenlight expose the same UI data.
 			type chainSourceProvider interface {
 				GetChainDataSource() (string, string)
 			}
@@ -1562,11 +1605,11 @@ func (api *api) GetInfo(ctx context.Context) (*InfoResponse, error) {
 				GetLiquiditySourceLsps2() string
 			}
 
-			if ldkService, ok := lnClient.(chainSourceProvider); ok {
-				info.ChainDataSourceType, info.ChainDataSourceAddress = ldkService.GetChainDataSource()
+			if chainSource, ok := lnClient.(chainSourceProvider); ok {
+				info.ChainDataSourceType, info.ChainDataSourceAddress = chainSource.GetChainDataSource()
 			}
-			if ldkService, ok := lnClient.(lsps2SourceProvider); ok {
-				info.JitChannelsLiquiditySource = ldkService.GetLiquiditySourceLsps2()
+			if lsps2Source, ok := lnClient.(lsps2SourceProvider); ok {
+				info.JitChannelsLiquiditySource = lsps2Source.GetLiquiditySourceLsps2()
 			}
 		}
 	}
@@ -1589,7 +1632,7 @@ func (api *api) GetJitChannelsInfo() (*JitChannelsInfoResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT channels enabled setting: %w", err)
 	}
-	if backendType != config.LDKBackendType || jitChannelsEnabled == "false" {
+	if (backendType != config.LDKBackendType && backendType != config.GreenlightBackendType) || jitChannelsEnabled == "false" {
 		return info, nil
 	}
 
@@ -1601,12 +1644,12 @@ func (api *api) GetJitChannelsInfo() (*JitChannelsInfoResponse, error) {
 	type lsps2PaymentSizeRangeProvider interface {
 		GetLiquiditySourceLsps2PaymentSizeRangeMsat() (*uint64, *uint64)
 	}
-	ldkService, ok := lnClient.(lsps2PaymentSizeRangeProvider)
+	provider, ok := lnClient.(lsps2PaymentSizeRangeProvider)
 	if !ok {
 		return info, nil
 	}
 
-	info.MinPaymentSizeMsat, info.MaxPaymentSizeMsat = ldkService.GetLiquiditySourceLsps2PaymentSizeRangeMsat()
+	info.MinPaymentSizeMsat, info.MaxPaymentSizeMsat = provider.GetLiquiditySourceLsps2PaymentSizeRangeMsat()
 	return info, nil
 }
 

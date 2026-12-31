@@ -66,6 +66,7 @@ import { SetupSecurity } from "src/screens/setup/SetupSecurity";
 import { BarkForm } from "src/screens/setup/node/BarkForm";
 import { CLNForm } from "src/screens/setup/node/CLNForm";
 import { CashuForm } from "src/screens/setup/node/CashuForm";
+import { GreenlightForm } from "src/screens/setup/node/GreenlightForm";
 import { LDKForm } from "src/screens/setup/node/LDKForm";
 import { LNDForm } from "src/screens/setup/node/LNDForm";
 import { PhoenixdForm } from "src/screens/setup/node/PhoenixdForm";
@@ -87,6 +88,7 @@ import ConfirmPayment from "src/screens/wallet/send/ConfirmPayment";
 import LnurlPay from "src/screens/wallet/send/LnurlPay";
 import OnchainSend from "src/screens/wallet/send/Onchain";
 import OnchainSuccess from "src/screens/wallet/send/OnchainSuccess";
+import PayOffer from "src/screens/wallet/send/PayOffer";
 import PaymentSuccess from "src/screens/wallet/send/PaymentSuccess";
 import ZeroAmount from "src/screens/wallet/send/ZeroAmount";
 import Swap from "src/screens/wallet/swap";
@@ -203,6 +205,11 @@ const routes: RouteObject[] = [
               {
                 path: "confirm-payment",
                 element: <ConfirmPayment />,
+              },
+              {
+                path: "offer",
+                element: <PayOffer />,
+                handle: { crumb: () => "Pay BOLT-12 Offer" },
               },
               {
                 path: "onchain-success",
@@ -557,6 +564,10 @@ const routes: RouteObject[] = [
               {
                 path: "ldk",
                 element: <LDKForm />,
+              },
+              {
+                path: "greenlight",
+                element: <GreenlightForm />,
               },
               {
                 path: "cln",

@@ -201,6 +201,11 @@ type PayOfferResponse = struct {
 
 type PayKeysendResponse struct {
 	FeeMsat uint64
+	// Preimage and PaymentHash are set by backends that derive their own
+	// keysend preimage (CLN-family, e.g. Greenlight) to the values that
+	// settled. Backends that honour the caller's preimage leave them empty.
+	Preimage    string
+	PaymentHash string
 }
 
 type BalancesResponse struct {
@@ -253,6 +258,48 @@ func NewCustomNodeCommandResponseEmpty() *CustomNodeCommandResponse {
 
 var ErrUnknownCustomNodeCommand = errors.New("unknown custom node command")
 
+// Bolt12OfferPayer is an optional capability of backends that can decode and
+// pay BOLT12 offers (currently only Greenlight). It is deliberately not part
+// of LNClient, so the other backends need no changes: callers check for it
+// with a type assertion, and a backend that does not implement it keeps the
+// upstream behaviour.
+// offerPaymentHashCallbackKey stores an optional callback in context so a
+// Bolt12OfferPayer can report the fetched invoice's payment hash before
+// sending the payment (e.g. before xpay). Persisting the hash early ensures
+// a hub crash mid-payment still reconciles cleanly on restart.
+type offerPaymentHashCallbackKey struct{}
+
+// WithOfferPaymentHashCallback attaches a callback invoked with the fetched
+// BOLT12 invoice's payment hash before the payment RPC is sent.
+func WithOfferPaymentHashCallback(ctx context.Context, fn func(paymentHash string)) context.Context {
+	return context.WithValue(ctx, offerPaymentHashCallbackKey{}, fn)
+}
+
+// NotifyOfferPaymentHash invokes any callback attached via WithOfferPaymentHashCallback.
+func NotifyOfferPaymentHash(ctx context.Context, paymentHash string) {
+	if fn, ok := ctx.Value(offerPaymentHashCallbackKey{}).(func(string)); ok && fn != nil && paymentHash != "" {
+		fn(paymentHash)
+	}
+}
+
+type Bolt12OfferPayer interface {
+	// DecodeOffer decodes a BOLT12 offer.
+	DecodeOffer(ctx context.Context, offer string) (*OfferInfo, error)
+	// PayOfferSync pays a BOLT12 offer.
+	PayOfferSync(ctx context.Context, offer string, amountMsat *uint64, payerNote string) (*PayOfferResponse, error)
+}
+
+// ErrOfferWrongNetwork is returned when an offer is restricted to another network.
+var ErrOfferWrongNetwork = errors.New("the offer is for a different network than this node")
+
+// OfferInfo contains the fields needed to validate a BOLT12 offer payment.
+type OfferInfo struct {
+	AmountMsat  *uint64
+	Chains      []string
+	Description string
+	Expired     bool
+}
+
 // default invoice expiry in seconds (1 day)
 const DEFAULT_INVOICE_EXPIRY = 86400
 
@@ -266,3 +313,15 @@ func NewHoldInvoiceCanceledError() error {
 func (err *holdInvoiceCanceledError) Error() string {
 	return "Hold invoice canceled"
 }
+
+// ErrPaymentPending is returned (wrapped) by SendPaymentSync when the outcome
+// of a payment is unknown, e.g. a transport error after the request may have
+// reached a remote node. The payment must stay pending and its budget must
+// not be released: the backend reports the final state later with
+// nwc_lnclient_payment_sent or nwc_lnclient_payment_failed.
+var ErrPaymentPending = errors.New("payment outcome unknown, still pending")
+
+// MetadataRequestedPaymentHash is set on a payment_sent event when the
+// backend settled a keysend under a different payment hash than the one the
+// hub recorded (CLN-family backends derive their own keysend preimage).
+const MetadataRequestedPaymentHash = "requested_payment_hash"

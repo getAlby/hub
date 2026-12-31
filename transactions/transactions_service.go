@@ -34,6 +34,13 @@ import (
 type transactionsService struct {
 	db             *gorm.DB
 	eventPublisher events.EventPublisher
+
+	// startedAt and inFlightPays let the Greenlight orphan-pending check
+	// tell rows left by a previous process from payments still being sent
+	// by this one (see orphan_pending.go).
+	startedAt    time.Time
+	inFlightMu   sync.Mutex
+	inFlightPays map[uint]struct{}
 }
 
 type TransactionsService interface {
@@ -42,6 +49,7 @@ type TransactionsService interface {
 	LookupTransaction(ctx context.Context, paymentHash string, transactionType *string, lnClient lnclient.LNClient, appId *uint) (*Transaction, error)
 	ListTransactions(ctx context.Context, from, until, limit, offset uint64, unpaidOutgoing bool, unpaidIncoming bool, lnClient lnclient.LNClient, appId *uint, forceFilterByAppId bool, filters *ListTransactionsFilters) (transactions []Transaction, totalCount uint64, err error)
 	SendPaymentSync(payReq string, amountMsat *uint64, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
+	PayOfferSync(ctx context.Context, offer string, offerInfo *lnclient.OfferInfo, amountMsat *uint64, payerNote string, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	SendKeysend(amountMsat uint64, destination string, customRecords []lnclient.TLVRecord, preimage string, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	MakeHoldInvoice(ctx context.Context, amountMsat uint64, description string, descriptionHash string, expiry uint64, paymentHash string, minCltvExpiryDelta *uint64, metadata map[string]interface{}, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error)
 	SettleHoldInvoice(ctx context.Context, preimage string, lnClient lnclient.LNClient, appId uint) (*Transaction, error)
@@ -168,6 +176,7 @@ func NewTransactionsService(db *gorm.DB, eventPublisher events.EventPublisher) *
 	return &transactionsService{
 		db:             db,
 		eventPublisher: eventPublisher,
+		startedAt:      time.Now(),
 	}
 }
 
@@ -338,6 +347,19 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 	}
 
 	payReq = strings.ToLower(payReq)
+	if strings.HasPrefix(payReq, "lno1") {
+		// Only backends with the optional BOLT12 offer capability (Greenlight)
+		// pay offers here. Any other backend falls through to the upstream
+		// path, where the offer is rejected as it is not a BOLT11 invoice.
+		if offerPayer, ok := lnClient.(lnclient.Bolt12OfferPayer); ok {
+			offerInfo, err := offerPayer.DecodeOffer(context.Background(), payReq)
+			if err != nil {
+				return nil, err
+			}
+			return svc.PayOfferSync(context.Background(), payReq, offerInfo, amountMsat, "", metadata, lnClient, appId, requestEventId)
+		}
+	}
+
 	paymentRequest, err := decodepay.Decodepay(payReq)
 	if err != nil {
 		logger.Logger.WithFields(logrus.Fields{
@@ -493,6 +515,8 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 		}).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	logger.Logger.WithFields(logrus.Fields{
 		"app_id":           appId,
@@ -517,6 +541,12 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 			"bolt11": payReq,
 		}).WithError(err).Error("Failed to send payment")
 
+		// outcome unknown (remote node): keep it pending, the backend reports
+		// the final state with a payment_sent or payment_failed event
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+
 		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"bolt11": payReq,
@@ -534,6 +564,7 @@ func (svc *transactionsService) SendPaymentSync(payReq string, amountMsat *uint6
 
 	return settledTransaction, nil
 }
+
 
 func (svc *transactionsService) SendKeysend(amountMsat uint64, destination string, customRecords []lnclient.TLVRecord, preimage string, lnClient lnclient.LNClient, appId *uint, requestEventId *uint) (*Transaction, error) {
 	if err := validateKeysendDestination(destination); err != nil {
@@ -655,6 +686,8 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}).WithError(err).Error("Failed to create DB transaction")
 		return nil, err
 	}
+	svc.markPayInFlight(dbTransaction.ID)
+	defer svc.clearPayInFlight(dbTransaction.ID)
 
 	var payKeysendResponse *lnclient.PayKeysendResponse
 
@@ -696,6 +729,10 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 			"amount_msat": amountMsat,
 		}).WithError(err).Error("Failed to send payment")
 
+		if errors.Is(err, lnclient.ErrPaymentPending) {
+			return nil, err
+		}
+
 		if _, markFailedErr := svc.markPaymentFailed(&dbTransaction, err.Error()); markFailedErr != nil {
 			logger.Logger.WithFields(logrus.Fields{
 				"destination": destination,
@@ -704,6 +741,32 @@ func (svc *transactionsService) SendKeysend(amountMsat uint64, destination strin
 		}
 
 		return nil, err
+	}
+
+	// Backends that derive their own keysend preimage (CLN-family, e.g.
+	// Greenlight) report the values that settled; record those instead of
+	// the synthesized ones. Backends that honour the preimage (LDK, LND)
+	// leave Preimage empty or equal, so nothing changes for them.
+	if payKeysendResponse != nil && payKeysendResponse.Preimage != "" && payKeysendResponse.Preimage != preimage {
+		preimage = payKeysendResponse.Preimage
+		paymentHash := payKeysendResponse.PaymentHash
+		if paymentHash == "" {
+			preImageBytes, err := hex.DecodeString(preimage)
+			if err != nil {
+				return nil, fmt.Errorf("backend returned an undecodable keysend preimage: %w", err)
+			}
+			sum := sha256.Sum256(preImageBytes)
+			paymentHash = hex.EncodeToString(sum[:])
+		}
+		err = svc.db.Model(&dbTransaction).Updates(map[string]interface{}{
+			"payment_hash": paymentHash,
+			"preimage":     preimage,
+		}).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to update transaction with the actual keysend preimage: %w", err)
+		}
+		dbTransaction.PaymentHash = paymentHash
+		dbTransaction.Preimage = &preimage
 	}
 
 	// the payment definitely succeeded
@@ -973,6 +1036,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				Boostagram:      datatypes.JSON(boostagramBytes),
 				AppId:           appId,
 			}
+			svc.setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 			if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 				logger.Logger.WithFields(logrus.Fields{
 					"payment_hash": lnClientTransaction.PaymentHash,
@@ -993,6 +1057,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to mark transaction as settled")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 
 	case "nwc_lnclient_hold_invoice_accepted":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
@@ -1006,12 +1071,23 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 		}
 		svc.markHoldInvoiceAccepted(lnClientTransaction.Invoice, lnClientTransaction.PaymentHash, *lnClientTransaction.SettleDeadline, false)
 
+	case lnclient.EventNodePaysSnapshot:
+		snap, ok := event.Properties.(*lnclient.NodePaysSnapshot)
+		if !ok {
+			logger.Logger.WithField("event", event).Error("Failed to cast event")
+			return
+		}
+		svc.handleNodePaysSnapshot(snap)
 	case "nwc_lnclient_payment_sent":
 		lnClientTransaction, ok := event.Properties.(*lnclient.Transaction)
 		if !ok {
 			logger.Logger.WithField("event", event).Error("Failed to cast event")
 			return
 		}
+
+		// a keysend reconciled after an ambiguous error settles under the
+		// node's own payment hash
+		svc.remapRequestedPaymentHash(lnClientTransaction)
 
 		var dbTransaction db.Transaction
 
@@ -1072,6 +1148,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 						expiresAtValue := time.Unix(*lnClientTransaction.ExpiresAt, 0)
 						dbTransaction.ExpiresAt = &expiresAtValue
 					}
+					svc.setNodeTransactionTimes(&dbTransaction, lnClientTransaction)
 
 					if _, err := svc.createSettledTransactionFromNotification(&dbTransaction, lnClientTransaction.Preimage, uint64(lnClientTransaction.FeesPaidMsat), false); err != nil {
 						logger.Logger.WithFields(logrus.Fields{
@@ -1088,6 +1165,7 @@ func (svc *transactionsService) ConsumeEvent(ctx context.Context, event *events.
 				"payment_hash": lnClientTransaction.PaymentHash,
 			}).WithError(err).Error("Failed to update transaction")
 		}
+		svc.correctImportedTransactionTimes(&dbTransaction, lnClientTransaction)
 	case "nwc_lnclient_payment_failed":
 		paymentFailedAsyncProperties, ok := event.Properties.(*lnclient.PaymentFailedEventProperties)
 		if !ok {
@@ -1663,6 +1741,7 @@ func (svc *transactionsService) markTransactionSettled(dbTransaction *db.Transac
 			"FeeReserveMsat": 0,
 			"SettledAt":      &settledAt,
 			"SelfPayment":    selfPayment,
+			"PaymentHash":    dbTransaction.PaymentHash,
 		}).Error
 		if err != nil {
 			logger.Logger.WithFields(logrus.Fields{
@@ -1732,6 +1811,10 @@ func (svc *transactionsService) createSettledTransactionFromNotification(dbTrans
 		}
 
 		settledAt := time.Now()
+		if dbTransaction.SettledAt != nil {
+			// the node reported when the payment really settled (history import)
+			settledAt = *dbTransaction.SettledAt
+		}
 		dbTransaction.State = constants.TRANSACTION_STATE_SETTLED
 		dbTransaction.Preimage = &preimage
 		dbTransaction.FeeMsat = feeMsat
@@ -1955,3 +2038,4 @@ func (svc *transactionsService) markPaymentFailed(dbTransaction *db.Transaction,
 	svc.publishEvents(eventsToPublish)
 	return markedFailed, nil
 }
+
