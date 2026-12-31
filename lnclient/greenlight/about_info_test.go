@@ -73,3 +73,30 @@ func TestGetNodeAlias(t *testing.T) {
 		t.Fatalf("invalid pubkey: got %q, want empty", got)
 	}
 }
+
+func TestGetNodeAliasKnownTestnetPeers(t *testing.T) {
+	for _, network := range []string{"testnet", "testnet3", "bitcoin", "mainnet", "regtest", ""} {
+		svc, cleanup := newTestService(t, newMockNode())
+		svc.config.Network = network
+		for pubkey, name := range testnetPeerAliases {
+			want := ""
+			if network == "testnet" || network == "testnet3" {
+				want = name
+			}
+			if got := svc.GetNodeAlias(pubkey); got != want {
+				t.Errorf("%s: alias for %s = %q, want %q", network, pubkey, got, want)
+			}
+		}
+		if got := svc.GetNodeAlias("02f1d2e5f1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d"); got != "mock-peer" {
+			t.Errorf("%s: gossip alias = %q, want mock-peer", network, got)
+		}
+		if got := svc.GetNodeAlias("034066e29e402d9cf55af1ae1026cc5adf92eed1e0e421785442f53717ad1453b0"); got != "" {
+			t.Errorf("%s: unknown alias = %q, want empty", network, got)
+		}
+		cleanup()
+	}
+	svc := &GreenlightService{config: Config{Network: "testnet"}}
+	if got := svc.GetNodeAlias("02312627FDF07FBDD7E5DDB136611BDDE9B00D26821D14D94891395452F67AF248"); got != "1ML.com node ALPHA" {
+		t.Errorf("alias without client = %q", got)
+	}
+}
