@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/getAlby/hub/lnclient/cln/clngrpc"
+	"github.com/getAlby/hub/logger"
 )
 
 // onchainFeerate returns the mempool estimate that Alby Hub's withdrawal UI
@@ -45,4 +46,15 @@ func (g *GreenlightService) onchainFeerate(ctx context.Context) (*clngrpc.Feerat
 		return nil, fmt.Errorf("invalid on-chain fee estimate: %v sat/vB", fees.FastestFee)
 	}
 	return &clngrpc.Feerate{Style: &clngrpc.Feerate_Perkb{Perkb: uint32(rate) * 1000}}, nil
+}
+
+// defaultOnchainFeerate falls back to the node's own fee estimate (nil) when
+// mempool is unavailable.
+func (g *GreenlightService) defaultOnchainFeerate(ctx context.Context) *clngrpc.Feerate {
+	fee, err := g.onchainFeerate(ctx)
+	if err != nil {
+		logger.Logger.WithError(err).Warn("Greenlight: using the node's default on-chain fee rate")
+		return nil
+	}
+	return fee
 }

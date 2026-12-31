@@ -65,15 +65,22 @@ func TestOnchainFeesUseMempool(t *testing.T) {
 		t.Errorf("user withdrawal fee = %v, want 5 sat/vB", withdraw)
 	}
 
-	if _, err := svc.OpenChannel(ctx, open); err == nil {
-		t.Error("expected channel open to fail without a fee estimate")
+	node.mu.Lock()
+	prevWithdraw := node.withdrawCalls
+	node.mu.Unlock()
+
+	if _, err := svc.OpenChannel(ctx, open); err != nil {
+		t.Errorf("channel open should fall back to the node's fee rate: %v", err)
 	}
-	if _, err := svc.RedeemOnchainFunds(ctx, "bc1qtest", 1000, nil, false); err == nil {
-		t.Error("expected withdrawal to fail without a fee estimate")
+	if _, err := svc.RedeemOnchainFunds(ctx, "bc1qtest", 1000, nil, false); err != nil {
+		t.Errorf("withdrawal should fall back to the node's fee rate: %v", err)
 	}
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	if node.lastFundFee != nil || node.lastWithdrawFee != nil {
-		t.Error("no transaction should be sent without a fee estimate")
+	if node.lastFundFee != nil {
+		t.Errorf("channel fallback fee = %v, want no fee rate", node.lastFundFee)
+	}
+	if node.withdrawCalls != prevWithdraw+1 || node.lastWithdrawFee != nil {
+		t.Errorf("withdrawal fallback: calls %d -> %d, fee %v; want one call with no fee rate", prevWithdraw, node.withdrawCalls, node.lastWithdrawFee)
 	}
 }

@@ -1194,13 +1194,9 @@ func (g *GreenlightService) OpenChannel(ctx context.Context, openChannelRequest 
 		return nil, fmt.Errorf("could not convert Pubkey to bytes")
 	}
 
-	fee, err := g.onchainFeerate(ctx)
-	if err != nil {
-		return nil, err
-	}
 	req := &clngrpc.FundchannelRequest{
 		Amount:   &Amount,
-		Feerate:  fee,
+		Feerate:  g.defaultOnchainFeerate(ctx),
 		Announce: &openChannelRequest.Public,
 		Id:       Id,
 	}
@@ -1554,11 +1550,7 @@ func (g *GreenlightService) RedeemOnchainFunds(ctx context.Context, toAddress st
 			},
 		}
 	} else {
-		fee, err := g.onchainFeerate(ctx)
-		if err != nil {
-			return "", err
-		}
-		req.Feerate = fee
+		req.Feerate = g.defaultOnchainFeerate(ctx)
 	}
 
 	resp, err := g.client.Withdraw(ctx, req)
