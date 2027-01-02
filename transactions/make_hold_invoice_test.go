@@ -63,3 +63,59 @@ func TestMakeHoldInvoice_PaymentHashOfStandardInvoice(t *testing.T) {
 	_, err = transactionsService.MakeHoldInvoice(ctx, 1000, "hold", "", 0, invoice.PaymentHash, nil, nil, svc.LNClient, &app.ID, nil)
 	require.Error(t, err)
 }
+
+func TestMakeHoldInvoice_PaymentHashOfExistingTransaction(t *testing.T) {
+	ctx := context.TODO()
+
+	svc, err := tests.CreateTestService(t)
+	require.NoError(t, err)
+	defer svc.Remove()
+
+	app, _, err := tests.CreateApp(svc)
+	require.NoError(t, err)
+
+	paymentHash := tests.MockLNClientHoldTransaction.PaymentHash
+	transactionsService := NewTransactionsService(svc.DB, svc.EventPublisher)
+
+	for _, transactionType := range []string{
+		constants.TRANSACTION_TYPE_INCOMING,
+		constants.TRANSACTION_TYPE_OUTGOING,
+	} {
+		for _, state := range []string{
+			constants.TRANSACTION_STATE_PENDING,
+			constants.TRANSACTION_STATE_SETTLED,
+			constants.TRANSACTION_STATE_FAILED,
+		} {
+			existingTransaction := db.Transaction{
+				AppId:       &app.ID,
+				Type:        transactionType,
+				State:       state,
+				AmountMsat:  1000,
+				PaymentHash: paymentHash,
+			}
+			err = svc.DB.Create(&existingTransaction).Error
+			require.NoError(t, err)
+
+			_, err = transactionsService.MakeHoldInvoice(ctx, 2000, "hold", "", 0, paymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+			require.Error(t, err, "%s %s", transactionType, state)
+
+			_, err = transactionsService.MakeHoldInvoice(ctx, 2000, "hold", "", 0, strings.ToUpper(paymentHash), nil, nil, svc.LNClient, &app.ID, nil)
+			require.Error(t, err, "%s %s", transactionType, state)
+
+			err = svc.DB.Delete(&existingTransaction).Error
+			require.NoError(t, err)
+		}
+	}
+
+	var incomingTransactionCount int64
+	err = svc.DB.Model(&db.Transaction{}).Where(&db.Transaction{
+		Type:        constants.TRANSACTION_TYPE_INCOMING,
+		PaymentHash: paymentHash,
+	}).Count(&incomingTransactionCount).Error
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), incomingTransactionCount)
+
+	holdInvoice, err := transactionsService.MakeHoldInvoice(ctx, 2000, "hold", "", 0, paymentHash, nil, nil, svc.LNClient, &app.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, paymentHash, holdInvoice.PaymentHash)
+}
