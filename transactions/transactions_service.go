@@ -269,10 +269,14 @@ func (svc *transactionsService) MakeHoldInvoice(ctx context.Context, amountMsat 
 	makeHoldInvoiceLock.Lock()
 	defer makeHoldInvoiceLock.Unlock()
 
+	// outgoing payments are created under this lock, so none can start
+	// between the payment hash check and the invoice being created
+	balanceValidationLock.Lock()
+	defer balanceValidationLock.Unlock()
+
 	paymentHash = strings.ToLower(paymentHash)
 	var existingTransaction db.Transaction
 	result := svc.db.Limit(1).Find(&existingTransaction, &db.Transaction{
-		Type:        constants.TRANSACTION_TYPE_INCOMING,
 		PaymentHash: paymentHash,
 	})
 	if result.Error != nil {
@@ -280,7 +284,7 @@ func (svc *transactionsService) MakeHoldInvoice(ctx context.Context, amountMsat 
 		return nil, result.Error
 	}
 	if result.RowsAffected > 0 {
-		return nil, errors.New("an invoice with this payment hash already exists")
+		return nil, errors.New("a transaction with this payment hash already exists")
 	}
 
 	lnClientTransaction, err := lnClient.MakeHoldInvoice(ctx, int64(amountMsat), description, descriptionHash, int64(expiry), paymentHash, minCltvExpiryDelta)
